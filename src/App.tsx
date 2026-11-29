@@ -3454,6 +3454,7 @@ export default function App() {
 
   const deskAlerts = useDeskAlerts({
     uid: firebaseUid,
+    onGetIdToken: getPilotIdToken,
     lang: deskLang,
     accountName: activePort?.name || state.activePort || 'Desk',
     portId: state.activePort,

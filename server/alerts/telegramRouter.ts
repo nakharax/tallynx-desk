@@ -20,6 +20,7 @@ import {
   formatQuickRiskMessage,
   getGodtierCommandKeyboard,
   parseTelegramCommandOrIntent,
+  renderAsciiRiskGauge,
   type TelegramAccountSnapshot,
   type TelegramDeskSnapshot,
   type TelegramInlineKeyboardMarkup,
@@ -32,14 +33,38 @@ export interface TelegramRiskAiInput {
   snapshot: TelegramDeskSnapshot | null;
 }
 
+export interface TelegramFirebaseCaller {
+  uid: string;
+  email?: string | null;
+}
+
 export interface TelegramRouterOptions {
   checkDistributedRateLimit?: (
     key: string,
     maxRequests?: number,
   ) => Promise<{ allowed: boolean; retryAfterSec: number }>;
+  verifyFirebaseCaller?: (authHeader: string | undefined) => Promise<TelegramFirebaseCaller | null>;
   fetchImpl?: typeof fetch;
   askRiskAi?: (input: TelegramRiskAiInput) => Promise<string | null>;
   env?: NodeJS.ProcessEnv;
+}
+
+export interface LiveBridgePushWatchdogInput {
+  uid: string;
+  login: string;
+  broker?: string;
+  balanceUsd: number | null;
+  equityUsd: number | null;
+  floatingPnlUsd: number | null;
+  dailyLossUsedUsd: number | null;
+  dailyLossLimitUsd: number | null;
+  openPositionsCount: number;
+  syncedAtIso: string;
+}
+
+export interface TelegramAlertsService {
+  router: express.Router;
+  notifyLiveBridgePush: (params: LiveBridgePushWatchdogInput) => Promise<{ sent: boolean; reason?: string }>;
 }
 
 interface TelegramSendResult {
@@ -50,10 +75,19 @@ interface TelegramSendResult {
   errorMessage?: string;
 }
 
-interface ByokWebhookRegistration {
+export interface ByokWebhookRegistration {
   botToken: string;
   secretToken: string;
   registeredAtMs: number;
+}
+
+interface OfficialPairingRecord {
+  uid: string;
+  chatId: string;
+  pairedAtMs: number;
+  morningBriefingEnabled: boolean;
+  liveBridgeAlertsEnabled: boolean;
+  lang: DeskLanguage;
 }
 
 interface TelegramUpdate {
@@ -80,6 +114,11 @@ const TRADE_SIGNAL_REFUSAL_RE =
   /(\b(buy|sell|long|short|entry|signal|tp\d?|take\s*profit|stop\s*loss\s*price|price\s*target|should\s+i\s+(buy|sell)|guarantee|guaranteed?\s+(profit|pass))\b|ซื้อดีไหม|ขายดีไหม|เข้าบาย|เข้าเซล|ขอซิก|ซิกแนล|จุดเข้า|(?:กำไร|ผ่าน|รวย)\s*แน่นอน)/i;
 
 const SNAPSHOT_TTL_SEC = 24 * 60 * 60;
+const PAIRING_TTL_SEC = 30 * 24 * 60 * 60;
+const BYOK_REDIS_TTL_SEC = 7 * 24 * 60 * 60;
+const LINK_TOKEN_TTL_MS = 10 * 60 * 1000;
+const WATCHDOG_COOLDOWN_MS = 15 * 60 * 1000;
+const WATCHDOG_COOLDOWN_SEC = 15 * 60;
 const MAX_LOCAL_SNAPSHOTS = 1024;
 const MAX_SEEN_UPDATES = 2048;
 const MAX_DAILY_AI_PER_CHAT = 20;
@@ -101,6 +140,53 @@ function safeEqual(a: string, b: string): boolean {
   const bufB = Buffer.from(b);
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function maskChatId(chatId: string): string {
+  const trimmed = chatId.trim();
+  if (trimmed.length <= 4) return '••••';
+  return `${trimmed.slice(0, 2)}••••${trimmed.slice(-2)}`;
+}
+
+export function encryptByokRegistration(payload: ByokWebhookRegistration, keyMaterial: string): string {
+  const key = crypto.createHash('sha256').update(keyMaterial).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `v1.${iv.toString('base64url')}.${authTag.toString('base64url')}.${ciphertext.toString('base64url')}`;
+}
+
+export function decryptByokRegistration(blob: string, keyMaterial: string): ByokWebhookRegistration | null {
+  if (typeof blob !== 'string') return null;
+  const parts = blob.trim().split('.');
+  if (parts.length !== 4 || parts[0] !== 'v1') return null;
+  try {
+    const iv = Buffer.from(parts[1] ?? '', 'base64url');
+    const authTag = Buffer.from(parts[2] ?? '', 'base64url');
+    const ciphertext = Buffer.from(parts[3] ?? '', 'base64url');
+    if (iv.length !== 12 || authTag.length !== 16 || ciphertext.length === 0) return null;
+    const key = crypto.createHash('sha256').update(keyMaterial).digest();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(decrypted) as Partial<ByokWebhookRegistration>;
+    if (
+      typeof parsed?.botToken === 'string' &&
+      typeof parsed?.secretToken === 'string' &&
+      typeof parsed?.registeredAtMs === 'number' &&
+      Number.isFinite(parsed.registeredAtMs)
+    ) {
+      return {
+        botToken: parsed.botToken,
+        secretToken: parsed.secretToken,
+        registeredAtMs: parsed.registeredAtMs,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function sanitizeAlertText(raw: unknown): string | null {
@@ -277,13 +363,22 @@ async function sendTelegramMessage(
   };
 }
 
-export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}): express.Router {
+export function createTelegramAlertsService(options: TelegramRouterOptions = {}): TelegramAlertsService {
   const router = express.Router();
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const env = options.env ?? process.env;
   const deskUrl = (env.TELEGRAM_DESK_URL || DEFAULT_DESK_APP_URL).replace(/\/+$/, '');
   const processWebhookHmacKey =
     env.TELEGRAM_WEBHOOK_SECRET || env.TALLYNX_SSO_SECRET || crypto.randomBytes(24).toString('hex');
+  const byokEncryptionKey =
+    env.TELEGRAM_WEBHOOK_ENCRYPTION_KEY ||
+    env.TELEGRAM_WEBHOOK_SECRET ||
+    env.TALLYNX_SSO_SECRET ||
+    processWebhookHmacKey;
+
+  const officialBotToken = normalizeTelegramBotToken(env.TELEGRAM_BOT_TOKEN);
+  const officialBotConfigured = Boolean(officialBotToken);
+  const botUsername = (env.TELEGRAM_BOT_USERNAME || 'TallyNXRiskBot').trim().replace(/^@+/, '') || 'TallyNXRiskBot';
 
   const redisUrl = (env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL || '').trim().replace(/\/+$/, '');
   const redisToken = (env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN || '').trim();
@@ -293,6 +388,245 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
   const seenUpdateIds = new Map<number, number>();
   const aiDailyQuota = new Map<string, number>();
   const byokWebhooks = new Map<string, ByokWebhookRegistration>();
+  const pairingsByUid = new Map<string, OfficialPairingRecord>();
+  const uidByChatId = new Map<string, string>();
+  const watchdogLastSent = new Map<string, number>();
+
+  async function redisSet(key: string, value: string, exSeconds: number, contentType = 'application/json'): Promise<boolean> {
+    if (!hasRedis) return false;
+    try {
+      const resp = await fetchImpl(`${redisUrl}/set/${encodeURIComponent(key)}?EX=${exSeconds}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${redisToken}`, 'Content-Type': contentType },
+        body: value,
+        redirect: 'error',
+        signal: AbortSignal.timeout(3_000),
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async function redisGet(key: string): Promise<string | null> {
+    if (!hasRedis) return null;
+    try {
+      const resp = await fetchImpl(`${redisUrl}/get/${encodeURIComponent(key)}`, {
+        headers: { Authorization: `Bearer ${redisToken}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(3_000),
+      });
+      if (!resp.ok) return null;
+      const body = (await resp.json().catch(() => null)) as { result?: unknown } | null;
+      return typeof body?.result === 'string' && body.result ? body.result : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function redisDel(key: string): Promise<void> {
+    if (!hasRedis) return;
+    try {
+      await fetchImpl(`${redisUrl}/del/${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${redisToken}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(3_000),
+      });
+    } catch {
+      // ignore redis delete failures
+    }
+  }
+
+  async function redisSetMemberOp(op: 'sadd' | 'srem', key: string, member: string): Promise<void> {
+    if (!hasRedis) return;
+    try {
+      await fetchImpl(`${redisUrl}/${op}/${encodeURIComponent(key)}/${encodeURIComponent(member)}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${redisToken}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(3_000),
+      });
+    } catch {
+      // ignore redis set failures
+    }
+  }
+
+  async function redisSmembers(key: string): Promise<string[]> {
+    if (!hasRedis) return [];
+    try {
+      const resp = await fetchImpl(`${redisUrl}/smembers/${encodeURIComponent(key)}`, {
+        headers: { Authorization: `Bearer ${redisToken}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(3_000),
+      });
+      if (!resp.ok) return [];
+      const body = (await resp.json().catch(() => null)) as { result?: unknown } | null;
+      if (!Array.isArray(body?.result)) return [];
+      return body.result.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  function sanitizePairingRecord(raw: unknown): OfficialPairingRecord | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const uid = typeof obj.uid === 'string' ? obj.uid.trim() : '';
+    const chatId = normalizeTelegramChatId(obj.chatId);
+    if (!uid || !chatId) return null;
+    return {
+      uid,
+      chatId,
+      pairedAtMs: typeof obj.pairedAtMs === 'number' && Number.isFinite(obj.pairedAtMs) ? obj.pairedAtMs : Date.now(),
+      morningBriefingEnabled: typeof obj.morningBriefingEnabled === 'boolean' ? obj.morningBriefingEnabled : true,
+      liveBridgeAlertsEnabled: typeof obj.liveBridgeAlertsEnabled === 'boolean' ? obj.liveBridgeAlertsEnabled : true,
+      lang: obj.lang === 'th' ? 'th' : 'en',
+    };
+  }
+
+  async function saveOfficialPairing(record: OfficialPairingRecord): Promise<void> {
+    const prev = pairingsByUid.get(record.uid);
+    if (prev && prev.chatId !== record.chatId) {
+      uidByChatId.delete(prev.chatId);
+      await redisDel(`tallynx:tg:pair:chat:${hashKey(prev.chatId)}`);
+    }
+    pairingsByUid.set(record.uid, record);
+    uidByChatId.set(record.chatId, record.uid);
+    if (pairingsByUid.size > MAX_LOCAL_SNAPSHOTS) {
+      const oldestUid = pairingsByUid.keys().next().value;
+      if (oldestUid) {
+        const oldestRec = pairingsByUid.get(oldestUid);
+        pairingsByUid.delete(oldestUid);
+        if (oldestRec) uidByChatId.delete(oldestRec.chatId);
+      }
+    }
+    if (hasRedis) {
+      await Promise.all([
+        redisSet(`tallynx:tg:pair:uid:${record.uid}`, JSON.stringify(record), PAIRING_TTL_SEC),
+        redisSet(`tallynx:tg:pair:chat:${hashKey(record.chatId)}`, record.uid, PAIRING_TTL_SEC, 'text/plain; charset=utf-8'),
+        redisSetMemberOp(record.morningBriefingEnabled ? 'sadd' : 'srem', 'tallynx:tg:pair:briefing_uids', record.uid),
+      ]);
+    }
+  }
+
+  async function loadOfficialPairingByUid(uid: string): Promise<OfficialPairingRecord | null> {
+    const local = pairingsByUid.get(uid);
+    if (local) return local;
+    const raw = await redisGet(`tallynx:tg:pair:uid:${uid}`);
+    if (!raw) return null;
+    try {
+      const parsed = sanitizePairingRecord(JSON.parse(raw));
+      if (parsed) {
+        pairingsByUid.set(uid, parsed);
+        uidByChatId.set(parsed.chatId, uid);
+        return parsed;
+      }
+    } catch {
+      // ignore corrupted entry
+    }
+    return null;
+  }
+
+  async function deleteOfficialPairing(uid: string): Promise<void> {
+    const existing = await loadOfficialPairingByUid(uid);
+    pairingsByUid.delete(uid);
+    if (existing) {
+      uidByChatId.delete(existing.chatId);
+    }
+    if (hasRedis) {
+      await Promise.all([
+        redisDel(`tallynx:tg:pair:uid:${uid}`),
+        existing ? redisDel(`tallynx:tg:pair:chat:${hashKey(existing.chatId)}`) : Promise.resolve(),
+        redisSetMemberOp('srem', 'tallynx:tg:pair:briefing_uids', uid),
+      ]);
+    }
+  }
+
+  async function listMorningBriefingSubscribers(): Promise<OfficialPairingRecord[]> {
+    const uidSet = new Set<string>();
+    for (const [uid, rec] of pairingsByUid.entries()) {
+      if (rec.morningBriefingEnabled) uidSet.add(uid);
+    }
+    if (hasRedis) {
+      const redisUids = await redisSmembers('tallynx:tg:pair:briefing_uids');
+      for (const uid of redisUids) uidSet.add(uid);
+    }
+    const subscribers: OfficialPairingRecord[] = [];
+    for (const uid of uidSet) {
+      const rec = await loadOfficialPairingByUid(uid);
+      if (rec && rec.morningBriefingEnabled) {
+        subscribers.push(rec);
+      }
+    }
+    return subscribers;
+  }
+
+  function createPairingLinkToken(uid: string, nowMs: number = Date.now()): { token: string; expiresAt: string } {
+    const expSec = Math.floor((nowMs + LINK_TOKEN_TTL_MS) / 1000);
+    const payloadB64 = Buffer.from(`${uid}.${expSec}`, 'utf8').toString('base64url');
+    const mac = crypto
+      .createHmac('sha256', processWebhookHmacKey)
+      .update(`tg-link:${payloadB64}`)
+      .digest('hex')
+      .slice(0, 16);
+    return {
+      token: `link_${payloadB64}_${mac}`,
+      expiresAt: new Date(expSec * 1000).toISOString(),
+    };
+  }
+
+  function verifyPairingLinkToken(token: string, nowMs: number = Date.now()): { uid: string } | null {
+    if (!token.startsWith('link_')) return null;
+    const rest = token.slice('link_'.length);
+    const lastUnderscore = rest.lastIndexOf('_');
+    if (lastUnderscore <= 0) return null;
+    const payloadB64 = rest.slice(0, lastUnderscore);
+    const providedMac = rest.slice(lastUnderscore + 1);
+    if (!/^[a-f0-9]{16}$/i.test(providedMac) || !/^[A-Za-z0-9_-]+$/.test(payloadB64)) return null;
+
+    const expectedMac = crypto
+      .createHmac('sha256', processWebhookHmacKey)
+      .update(`tg-link:${payloadB64}`)
+      .digest('hex')
+      .slice(0, 16);
+    if (!safeEqual(providedMac.toLowerCase(), expectedMac)) return null;
+
+    try {
+      const decoded = Buffer.from(payloadB64, 'base64url').toString('utf8');
+      const dotIdx = decoded.lastIndexOf('.');
+      if (dotIdx <= 0) return null;
+      const uid = decoded.slice(0, dotIdx).trim();
+      const expSec = Number(decoded.slice(dotIdx + 1));
+      if (!uid || !Number.isFinite(expSec)) return null;
+      if (expSec * 1000 < nowMs) return null;
+      return { uid };
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveByokRegistration(botId: string, registration: ByokWebhookRegistration): Promise<boolean> {
+    byokWebhooks.set(botId, registration);
+    if (byokWebhooks.size > 256) {
+      const oldest = byokWebhooks.keys().next().value;
+      if (oldest) byokWebhooks.delete(oldest);
+    }
+    if (!hasRedis) return false;
+    const encrypted = encryptByokRegistration(registration, byokEncryptionKey);
+    return redisSet(`tallynx:tg:byok:${botId}`, encrypted, BYOK_REDIS_TTL_SEC, 'text/plain; charset=utf-8');
+  }
+
+  async function loadByokRegistration(botId: string): Promise<ByokWebhookRegistration | null> {
+    const local = byokWebhooks.get(botId);
+    if (local) return local;
+    const raw = await redisGet(`tallynx:tg:byok:${botId}`);
+    if (!raw) return null;
+    const decrypted = decryptByokRegistration(raw, byokEncryptionKey);
+    if (!decrypted || !normalizeTelegramBotToken(decrypted.botToken)) return null;
+    byokWebhooks.set(botId, decrypted);
+    return decrypted;
+  }
 
   async function saveSnapshot(chatId: string, snapshot: TelegramDeskSnapshot): Promise<'redis' | 'memory'> {
     const key = `tallynx:tg:snap:${hashKey(chatId)}`;
@@ -302,18 +636,8 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
       if (oldest) localSnapshots.delete(oldest);
     }
     if (hasRedis) {
-      try {
-        const resp = await fetchImpl(`${redisUrl}/set/${encodeURIComponent(key)}?EX=${SNAPSHOT_TTL_SEC}`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${redisToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(snapshot),
-          redirect: 'error',
-          signal: AbortSignal.timeout(3_000),
-        });
-        if (resp.ok) return 'redis';
-      } catch {
-        // fallback to in-memory snapshot
-      }
+      const saved = await redisSet(key, JSON.stringify(snapshot), SNAPSHOT_TTL_SEC);
+      if (saved) return 'redis';
     }
     return 'memory';
   }
@@ -322,25 +646,16 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
     const key = `tallynx:tg:snap:${hashKey(chatId)}`;
     const local = localSnapshots.get(key);
     if (local) return local;
-    if (hasRedis) {
+    const raw = await redisGet(key);
+    if (raw) {
       try {
-        const resp = await fetchImpl(`${redisUrl}/get/${encodeURIComponent(key)}`, {
-          headers: { Authorization: `Bearer ${redisToken}` },
-          redirect: 'error',
-          signal: AbortSignal.timeout(3_000),
-        });
-        if (resp.ok) {
-          const body = (await resp.json().catch(() => null)) as { result?: string } | null;
-          if (typeof body?.result === 'string' && body.result) {
-            const parsed = sanitizeDeskSnapshot(JSON.parse(body.result));
-            if (parsed) {
-              localSnapshots.set(key, parsed);
-              return parsed;
-            }
-          }
+        const parsed = sanitizeDeskSnapshot(JSON.parse(raw));
+        if (parsed) {
+          localSnapshots.set(key, parsed);
+          return parsed;
         }
       } catch {
-        // ignore redis read failures
+        // ignore redis parse failures
       }
     }
     return null;
@@ -369,13 +684,266 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
   function resolveTokenFromRequest(req: Request): string | undefined {
     return (
       normalizeTelegramBotToken(req.get(TELEGRAM_HEADERS.botToken)) ??
-      normalizeTelegramBotToken(env.TELEGRAM_BOT_TOKEN)
+      officialBotToken
     );
   }
 
   function deriveWebhookSecret(botId: string): string {
     return crypto.createHmac('sha256', processWebhookHmacKey).update(`tg-webhook:${botId}`).digest('hex').slice(0, 48);
   }
+
+  async function verifyCaller(req: Request): Promise<TelegramFirebaseCaller | null> {
+    if (!options.verifyFirebaseCaller) return null;
+    const authHeader = req.headers.authorization;
+    if (!authHeader) return null;
+    return options.verifyFirebaseCaller(authHeader).catch(() => null);
+  }
+
+  function fmtWatchdogUsd(value: number | null): string {
+    if (value === null || !Number.isFinite(value)) return 'n/a';
+    const abs = Math.abs(value).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return value < 0 ? `-$${abs}` : `$${abs}`;
+  }
+
+  async function notifyLiveBridgePush(
+    params: LiveBridgePushWatchdogInput,
+  ): Promise<{ sent: boolean; reason?: string }> {
+    if (!officialBotToken) {
+      return { sent: false, reason: 'not_linked' };
+    }
+    const pairing = await loadOfficialPairingByUid(params.uid);
+    if (!pairing || !pairing.liveBridgeAlertsEnabled) {
+      return { sent: false, reason: 'not_linked' };
+    }
+
+    const rawLimit = params.dailyLossLimitUsd ?? Math.max(100, (params.balanceUsd ?? 10_000) * 0.05);
+    const dailyLimit = rawLimit > 0 ? rawLimit : Math.max(100, (params.balanceUsd ?? 10_000) * 0.05);
+    const effectiveDailyLoss = Math.max(
+      params.dailyLossUsedUsd ?? 0,
+      params.floatingPnlUsd !== null && params.floatingPnlUsd < 0 ? Math.abs(params.floatingPnlUsd) : 0,
+    );
+    const usedPct = (effectiveDailyLoss / dailyLimit) * 100;
+
+    const level: 'critical' | 'warning' | null = usedPct >= 90 ? 'critical' : usedPct >= 70 ? 'warning' : null;
+    if (!level) {
+      return { sent: false, reason: 'below_threshold' };
+    }
+
+    const nowMs = Date.now();
+    const todayIso = (params.syncedAtIso || new Date(nowMs).toISOString()).slice(0, 10);
+    const dedupKey = `${params.uid}:${params.login}:${level}:${todayIso}`;
+    const lastSentMs = watchdogLastSent.get(dedupKey);
+    if (lastSentMs !== undefined && nowMs - lastSentMs < WATCHDOG_COOLDOWN_MS) {
+      return { sent: false, reason: 'deduplicated' };
+    }
+    if (hasRedis) {
+      const redisHit = await redisGet(`tallynx:tg:wd:${hashKey(dedupKey)}`);
+      if (redisHit) {
+        watchdogLastSent.set(dedupKey, nowMs);
+        return { sent: false, reason: 'deduplicated' };
+      }
+    }
+
+    watchdogLastSent.set(dedupKey, nowMs);
+    if (watchdogLastSent.size > 2048) {
+      const oldest = watchdogLastSent.keys().next().value;
+      if (oldest) watchdogLastSent.delete(oldest);
+    }
+    if (hasRedis) {
+      await redisSet(`tallynx:tg:wd:${hashKey(dedupKey)}`, String(nowMs), WATCHDOG_COOLDOWN_SEC, 'text/plain; charset=utf-8');
+    }
+
+    const lang = pairing.lang;
+    const gauge = renderAsciiRiskGauge(usedPct);
+    const loginSafe = escapeTelegramHtml(params.login || 'MT5');
+    const brokerSafe = params.broker ? ` · ${escapeTelegramHtml(params.broker)}` : '';
+    const ts = (params.syncedAtIso || new Date(nowMs).toISOString()).slice(0, 16).replace('T', ' ');
+    const badge = level === 'critical' ? '🚨' : '⚠️';
+    const headline =
+      level === 'critical'
+        ? lang === 'th'
+          ? '24/7 LIVE BRIDGE — เตือน DRAWDOWN วิกฤต'
+          : '24/7 LIVE BRIDGE — CRITICAL DRAWDOWN ALERT'
+        : lang === 'th'
+          ? '24/7 LIVE BRIDGE — เตือน DRAWDOWN ระดับเฝ้าระวัง'
+          : '24/7 LIVE BRIDGE — DRAWDOWN WARNING';
+
+    const html = [
+      `${badge} <b>${headline}</b>`,
+      '',
+      `<b>${lang === 'th' ? 'บัญชี MT5' : 'MT5 Account'}:</b> <code>#${loginSafe}</code>${brokerSafe}`,
+      `🛡️ <b>Daily Risk Gauge:</b> <code>${gauge}</code>`,
+      `• <b>${lang === 'th' ? 'ขาดทุนรายวัน / เพดาน' : 'Daily Loss / Cap'}:</b> <b>${fmtWatchdogUsd(effectiveDailyLoss)}</b> / ${fmtWatchdogUsd(dailyLimit)} (${usedPct.toFixed(1)}%)`,
+      `• <b>Balance / Equity:</b> ${fmtWatchdogUsd(params.balanceUsd)} / ${fmtWatchdogUsd(params.equityUsd)}`,
+      `• <b>Floating PnL:</b> ${fmtWatchdogUsd(params.floatingPnlUsd)} · <b>${lang === 'th' ? 'ออเดอร์เปิดอยู่' : 'Open Positions'}:</b> ${params.openPositionsCount}`,
+      '',
+      lang === 'th'
+        ? `<i>ส่งอัตโนมัติจากเซิร์ฟเวอร์ TallyNX 24/7 (แม้ปิดเบราว์เซอร์) · Non-Custodial · ${ts} UTC</i>`
+        : `<i>Sent automatically by TallyNX 24/7 Server Watchdog (browser closed) · Non-Custodial · ${ts} UTC</i>`,
+    ].join('\n');
+
+    const snapshot = await loadSnapshot(pairing.chatId);
+    const keyboard = getGodtierCommandKeyboard({
+      accounts: snapshot?.accounts,
+      activePortId: snapshot?.activePortId,
+      lang,
+      deskUrl,
+    });
+
+    const sendRes = await sendTelegramMessage(officialBotToken, pairing.chatId, html, fetchImpl, {
+      parseMode: 'HTML',
+      replyMarkup: keyboard,
+    });
+    return sendRes.ok ? { sent: true } : { sent: false, reason: sendRes.errorCode ?? 'send_failed' };
+  }
+
+  // --- 1-Click Official Bot Pairing Endpoints ---
+
+  router.get('/alerts/telegram/pairing-status', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await verifyCaller(req);
+    const pairing = caller ? await loadOfficialPairingByUid(caller.uid) : null;
+    res.json({
+      ok: true,
+      officialBotConfigured,
+      botUsername,
+      linked: Boolean(pairing),
+      chatIdMasked: pairing ? maskChatId(pairing.chatId) : null,
+      morningBriefingEnabled: pairing ? pairing.morningBriefingEnabled : false,
+      liveBridgeAlertsEnabled: pairing ? pairing.liveBridgeAlertsEnabled : false,
+    });
+  });
+
+  router.post('/alerts/telegram/link-token', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await verifyCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Sign in required to pair Official Telegram Bot.' });
+      return;
+    }
+    if (!officialBotConfigured) {
+      res.status(503).json({
+        ok: false,
+        code: 'OFFICIAL_BOT_NOT_CONFIGURED',
+        error: 'Official TallyNX Telegram Bot is not configured on this server.',
+      });
+      return;
+    }
+    if (options.checkDistributedRateLimit) {
+      const limit = await options.checkDistributedRateLimit(`tg:link:${caller.uid}`, 12);
+      if (!limit.allowed) {
+        res.setHeader('Retry-After', String(limit.retryAfterSec));
+        res.status(429).json({ ok: false, code: 'RATE_LIMITED', error: `Too many pairing requests. Retry in ${limit.retryAfterSec}s.` });
+        return;
+      }
+    }
+    const { token, expiresAt } = createPairingLinkToken(caller.uid);
+    res.json({
+      ok: true,
+      botUsername,
+      deepLink: `https://t.me/${botUsername}?start=${token}`,
+      expiresAt,
+    });
+  });
+
+  router.patch('/alerts/telegram/pairing-prefs', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await verifyCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Sign in required to update pairing preferences.' });
+      return;
+    }
+    const existing = await loadOfficialPairingByUid(caller.uid);
+    if (!existing) {
+      res.status(404).json({ ok: false, code: 'NOT_LINKED', error: 'Official Telegram Bot is not paired for this account.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const updated: OfficialPairingRecord = {
+      ...existing,
+      morningBriefingEnabled:
+        typeof body.morningBriefingEnabled === 'boolean'
+          ? body.morningBriefingEnabled
+          : existing.morningBriefingEnabled,
+      liveBridgeAlertsEnabled:
+        typeof body.liveBridgeAlertsEnabled === 'boolean'
+          ? body.liveBridgeAlertsEnabled
+          : existing.liveBridgeAlertsEnabled,
+      lang: body.lang === 'th' ? 'th' : body.lang === 'en' ? 'en' : existing.lang,
+    };
+    await saveOfficialPairing(updated);
+    res.json({
+      ok: true,
+      linked: true,
+      chatIdMasked: maskChatId(updated.chatId),
+      morningBriefingEnabled: updated.morningBriefingEnabled,
+      liveBridgeAlertsEnabled: updated.liveBridgeAlertsEnabled,
+    });
+  });
+
+  router.delete('/alerts/telegram/unlink', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await verifyCaller(req);
+    if (!caller) {
+      res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Sign in required to unlink Official Telegram Bot.' });
+      return;
+    }
+    await deleteOfficialPairing(caller.uid);
+    res.json({ ok: true, linked: false });
+  });
+
+  // --- Vercel Cron Auto Morning Briefing ---
+
+  async function handleCronBriefing(req: Request, res: Response): Promise<void> {
+    res.setHeader('Cache-Control', 'no-store');
+    const cronSecret = (env.CRON_SECRET || '').trim();
+    const authHeader = req.headers.authorization ?? '';
+    if (!cronSecret || !safeEqual(authHeader, `Bearer ${cronSecret}`)) {
+      res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized cron request.' });
+      return;
+    }
+    if (!officialBotToken) {
+      res.status(503).json({ ok: false, code: 'OFFICIAL_BOT_NOT_CONFIGURED', error: 'Official Telegram Bot token is not configured.' });
+      return;
+    }
+
+    const subscribers = await listMorningBriefingSubscribers();
+    let sent = 0;
+    let failed = 0;
+    for (const sub of subscribers) {
+      const snapshot = await loadSnapshot(sub.chatId);
+      const html = formatMorningBriefingMessage(snapshot, { lang: sub.lang, deskUrl });
+      const keyboard = getGodtierCommandKeyboard({
+        accounts: snapshot?.accounts,
+        activePortId: snapshot?.activePortId,
+        lang: sub.lang,
+        deskUrl,
+      });
+      const result = await sendTelegramMessage(officialBotToken, sub.chatId, html, fetchImpl, {
+        parseMode: 'HTML',
+        replyMarkup: keyboard,
+      });
+      if (result.ok) sent += 1;
+      else failed += 1;
+    }
+
+    res.json({
+      ok: true,
+      sent,
+      failed,
+      totalSubscribers: subscribers.length,
+    });
+  }
+
+  router.get('/alerts/telegram/cron-briefing', (req, res) => {
+    void handleCronBriefing(req, res);
+  });
+
+  router.post('/alerts/telegram/cron-briefing', (req, res) => {
+    void handleCronBriefing(req, res);
+  });
+
+  // --- BYOK & Official Relay Endpoints ---
 
   async function handleRelay(req: Request, res: Response, mode: 'test' | 'send'): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
@@ -455,7 +1023,16 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
   router.post('/alerts/telegram/sync-snapshot', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const botToken = resolveTokenFromRequest(req);
-    const chatId = normalizeTelegramChatId(req.get(TELEGRAM_HEADERS.chatId));
+    let chatId = normalizeTelegramChatId(req.get(TELEGRAM_HEADERS.chatId));
+
+    if (!chatId && officialBotToken) {
+      const caller = await verifyCaller(req);
+      if (caller) {
+        const pairing = await loadOfficialPairingByUid(caller.uid);
+        if (pairing) chatId = pairing.chatId;
+      }
+    }
+
     if (!botToken || !chatId) {
       res.status(400).json({ ok: false, code: 'INVALID_CREDENTIALS', error: 'Valid Telegram Bot Token and Chat ID headers are required.' });
       return;
@@ -541,15 +1118,14 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
       url: typeof result.url === 'string' ? result.url : '',
       pendingUpdateCount: typeof result.pending_update_count === 'number' ? result.pending_update_count : 0,
       lastErrorMessage: typeof result.last_error_message === 'string' ? result.last_error_message : null,
-      officialBotConfigured: Boolean(normalizeTelegramBotToken(env.TELEGRAM_BOT_TOKEN)),
+      officialBotConfigured,
     });
   });
 
   router.post('/alerts/telegram/register-webhook', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const headerToken = normalizeTelegramBotToken(req.get(TELEGRAM_HEADERS.botToken));
-    const envToken = normalizeTelegramBotToken(env.TELEGRAM_BOT_TOKEN);
-    const botToken = headerToken ?? envToken;
+    const botToken = headerToken ?? officialBotToken;
     if (!botToken) {
       res.status(400).json({ ok: false, code: 'INVALID_BOT_TOKEN', error: 'Invalid or missing Telegram bot token.' });
       return;
@@ -560,7 +1136,7 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
       ? body.publicOrigin.trim().replace(/\/+$/, '')
       : deskUrl;
 
-    const isOfficial = Boolean(envToken && botToken === envToken);
+    const isOfficial = Boolean(officialBotToken && botToken === officialBotToken);
     const botId = hashKey(botToken);
     const secretToken = isOfficial
       ? (env.TELEGRAM_WEBHOOK_SECRET || deriveWebhookSecret('official'))
@@ -570,12 +1146,13 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
       ? `${rawOrigin}/api/alerts/telegram/webhook`
       : `${rawOrigin}/api/alerts/telegram/webhook/${botId}`;
 
+    let persistedToRedis = false;
     if (!isOfficial) {
-      byokWebhooks.set(botId, { botToken, secretToken, registeredAtMs: Date.now() });
-      if (byokWebhooks.size > 256) {
-        const oldest = byokWebhooks.keys().next().value;
-        if (oldest) byokWebhooks.delete(oldest);
-      }
+      persistedToRedis = await saveByokRegistration(botId, {
+        botToken,
+        secretToken,
+        registeredAtMs: Date.now(),
+      });
     }
 
     const reg = await callTelegramApi(
@@ -602,7 +1179,7 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
     res.json({
       ok: true,
       webhookUrl,
-      mode: isOfficial ? 'official_env' : 'byok_ephemeral',
+      mode: isOfficial ? 'official_env' : persistedToRedis ? 'byok_encrypted_redis' : 'byok_ephemeral',
       commandsRegistered: TELEGRAM_GODTIER_BOT_COMMANDS.length,
     });
   });
@@ -613,11 +1190,11 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
     let expectedSecret: string | undefined;
 
     if (botId) {
-      const entry = byokWebhooks.get(botId);
+      const entry = await loadByokRegistration(botId);
       botToken = entry?.botToken;
       expectedSecret = entry?.secretToken;
     } else {
-      botToken = normalizeTelegramBotToken(env.TELEGRAM_BOT_TOKEN);
+      botToken = officialBotToken;
       expectedSecret = env.TELEGRAM_WEBHOOK_SECRET || (botToken ? deriveWebhookSecret('official') : undefined);
     }
 
@@ -652,8 +1229,74 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
     }
 
     const rawText = msg?.text ?? '';
+    const trimmedText = rawText.trim();
     const snapshot = await loadSnapshot(chatId);
     const lang = detectLanguage(rawText, cb?.from?.language_code ?? msg?.from?.language_code, snapshot?.lang ?? 'en');
+
+    // 1-Click Official Bot Deep-Link Pairing (/start link_...)
+    const linkMatch = !botId ? trimmedText.match(/^\/start(?:@\w+)?\s+(link_\S+)/i) : null;
+    if (linkMatch) {
+      const verified = verifyPairingLinkToken(linkMatch[1] ?? '');
+      const keyboard = getGodtierCommandKeyboard({
+        accounts: snapshot?.accounts,
+        activePortId: snapshot?.activePortId,
+        lang,
+        deskUrl,
+      });
+      if (verified) {
+        await saveOfficialPairing({
+          uid: verified.uid,
+          chatId,
+          pairedAtMs: Date.now(),
+          morningBriefingEnabled: true,
+          liveBridgeAlertsEnabled: true,
+          lang,
+        });
+        const confirmHtml =
+          lang === 'th'
+            ? [
+                '🏛️ <b>TALLYNX GOD-TIER BOT — เชื่อมต่อบัญชีสำเร็จแล้ว!</b>',
+                '',
+                `✅ <b>ผูกแชต <code>${escapeTelegramHtml(maskChatId(chatId))}</code> กับบัญชี TallyNX Desk เรียบร้อย</b>`,
+                '',
+                'ระบบที่เปิดใช้งานให้อัตโนมัติ:',
+                '• 🛡️ <b>24/7 Live Bridge Watchdog</b> — เตือน Drawdown ตรงจากเซิร์ฟเวอร์แม้ปิดเบราว์เซอร์',
+                '• 🌅 <b>Morning Risk Briefing</b> — สรุปความเสี่ยง &amp; ข่าวแดง จันทร์–ศุกร์ 07:30 BKK',
+                '• 📊 <b>Live HUD &amp; AI Risk Brain</b> — พิมพ์ <code>/status</code>, <code>/dd</code>, <code>/news</code> หรือถามคำถามความเสี่ยงได้เลย',
+                '',
+                '<i>ซอฟต์แวร์วินัยความเสี่ยง Non-Custodial 100% — ไม่ส่งคำสั่งซื้อขายแทนคุณ</i>',
+              ].join('\n')
+            : [
+                '🏛️ <b>TALLYNX GOD-TIER BOT — PAIRING CONFIRMED!</b>',
+                '',
+                `✅ <b>Chat <code>${escapeTelegramHtml(maskChatId(chatId))}</code> is now linked to your TallyNX Desk account.</b>`,
+                '',
+                'Enabled automatically:',
+                '• 🛡️ <b>24/7 Live Bridge Watchdog</b> — Server-side drawdown alerts even when your browser is closed',
+                '• 🌅 <b>Weekday Morning Briefing</b> — Pre-session risk &amp; macro radar at 07:30 BKK (Mon–Fri)',
+                '• 📊 <b>Live HUD &amp; AI Risk Brain</b> — Use <code>/status</code>, <code>/dd</code>, <code>/news</code>, or ask any risk question',
+                '',
+                '<i>100% Non-Custodial risk discipline software — zero automated order execution.</i>',
+              ].join('\n');
+        const sendResult = await sendTelegramMessage(botToken, chatId, confirmHtml, fetchImpl, {
+          parseMode: 'HTML',
+          replyMarkup: keyboard,
+        });
+        res.json({ ok: sendResult.ok, intent: 'pair_confirmed' });
+        return;
+      }
+
+      const invalidHtml =
+        lang === 'th'
+          ? '⚠️ <b>ลิงก์เชื่อมต่อหมดอายุหรือไม่ถูกต้อง</b>\n\nลิงก์จับคู่ 1-Click มีอายุ 10 นาที กรุณากลับไปที่ <b>TallyNX Desk → Settings → Alerts</b> แล้วกด <b>เชื่อมต่อ Telegram (1-Click)</b> เพื่อสร้างลิงก์ใหม่ครับ'
+          : '⚠️ <b>Pairing Link Invalid or Expired</b>\n\n1-Click pairing links expire after 10 minutes. Return to <b>TallyNX Desk → Settings → Alerts</b> and tap <b>Connect Telegram (1-Click)</b> to generate a fresh link.';
+      const sendResult = await sendTelegramMessage(botToken, chatId, invalidHtml, fetchImpl, {
+        parseMode: 'HTML',
+      });
+      res.json({ ok: sendResult.ok, intent: 'pair_invalid' });
+      return;
+    }
+
     const intent = parseTelegramCommandOrIntent(rawText, cb?.data);
 
     let replyHtml: string;
@@ -771,5 +1414,9 @@ export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}):
     void handleWebhook(req, res, botId);
   });
 
-  return router;
+  return { router, notifyLiveBridgePush };
+}
+
+export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}): express.Router {
+  return createTelegramAlertsService(options).router;
 }
