@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { Activity, FlaskConical, ShieldCheck } from 'lucide-react';
+import { Activity, FlaskConical, Radio, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { auth } from '../services/firebase';
 import type { LiveChartTelemetry, MarketCandle } from '../types/ghr';
 import { deskText, type DeskLanguage } from '../utils/deskI18n';
@@ -18,8 +18,16 @@ import {
   type RiskSupervisionFallbackReason,
 } from '../utils/riskSupervisionReport';
 import { formatChartPrice, LIVE_CHART_SYMBOLS, LIVE_CHART_TIMEFRAMES, useLiveChartFeed } from '../utils/useLiveChartFeed';
-import { AI_MODEL_CATALOG, getActiveDeskAiStatus } from '../utils/aiProviderConfig';
+import {
+  AI_MODEL_CATALOG,
+  buildTwelveDataRequestHeaders,
+  getActiveDeskAiStatus,
+  isTwelveDataConnected,
+} from '../utils/aiProviderConfig';
 import { getDeskAiRequestHeaders, selectDeskAiCredential, useByokCredentials } from '../utils/byokStorage';
+import { computeLiveChartTelemetryFromCandles } from '../utils/marketplaceUtils';
+import { applyTickToCandles } from '../utils/realTickEngine';
+import { useRealTickStream } from '../hooks/useRealTickStream';
 import { AiAndDataKeysDialogButton } from './AiAndDataKeysCard';
 
 interface AiRiskSupervisionCardProps {
@@ -28,6 +36,7 @@ interface AiRiskSupervisionCardProps {
   portfolio?: QuantPortfolioInput;
   accountScope: string;
   platformAccessAllowed?: boolean;
+  mt5ApiKey?: string;
   onOpenQuantLab?: () => void;
 }
 
@@ -384,17 +393,63 @@ export function AiRiskSupervisionCard({
   portfolio,
   accountScope,
   platformAccessAllowed = false,
+  mt5ApiKey,
   onOpenQuantLab,
 }: AiRiskSupervisionCardProps) {
   const [uid, setUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
   useEffect(() => auth.onAuthStateChanged(user => setUid(user?.uid ?? null)), []);
+  const byok = useByokCredentials(uid);
+  const hasTwelveDataKey = isTwelveDataConnected(byok.twelveDataKey);
+  const marketHeaders = useMemo<Record<string, string>>(() => ({
+    ...buildTwelveDataRequestHeaders(byok.twelveDataKey),
+    ...(mt5ApiKey?.trim() ? { 'X-TallyNX-Api-Key': mt5ApiKey.trim() } : {}),
+  }), [byok.twelveDataKey, mt5ApiKey]);
+
   const {
     chartSymbol, setChartSymbol, chartTimeframe, setChartTimeframe, liveTelemetry, chartError, chartLoading,
-  } = useLiveChartFeed({ initialTimeframe, fetchStructureTf: false, pollIntervalMs: 30_000 });
+  } = useLiveChartFeed({
+    initialTimeframe,
+    fetchStructureTf: false,
+    pollIntervalMs: 30_000,
+    requestHeaders: marketHeaders,
+  });
   useEffect(() => { setChartTimeframe(initialTimeframe); }, [initialTimeframe, setChartTimeframe]);
+
+  const realTick = useRealTickStream({
+    symbol: chartSymbol,
+    timeframe: chartTimeframe,
+    enabled: true,
+    twelveDataKey: byok.twelveDataKey,
+    mt5ApiKey,
+  });
+
   const t = (en: string, th: string) => deskText(lang, en, th);
-  const feed = liveTelemetry?.symbol === chartSymbol && liveTelemetry.timeframe === chartTimeframe ? liveTelemetry : null;
-  const candles = useMemo(() => normalizeSupervisionCandles(feed?.candles ?? []).slice(-512), [feed]);
+  const rawFeed = liveTelemetry?.symbol === chartSymbol && liveTelemetry.timeframe === chartTimeframe ? liveTelemetry : null;
+
+  const candles = useMemo(() => {
+    const base = normalizeSupervisionCandles(rawFeed?.candles ?? []).slice(-512);
+    if (base.length > 0) {
+      return realTick.latestTick
+        ? applyTickToCandles(base, realTick.latestTick, chartTimeframe, 512)
+        : base;
+    }
+    const tickBuilt = normalizeSupervisionCandles(realTick.tickCandles).slice(-512);
+    return tickBuilt;
+  }, [rawFeed, realTick.latestTick, realTick.tickCandles, chartTimeframe]);
+
+  const feed = useMemo<LiveChartTelemetry | null>(() => {
+    if (rawFeed) return rawFeed;
+    if (candles.length > 0 && realTick.latestTick) {
+      return computeLiveChartTelemetryFromCandles(
+        chartSymbol,
+        chartTimeframe,
+        candles,
+        `${realTick.latestTick.source} (Live Tick Bars)`,
+      );
+    }
+    return null;
+  }, [rawFeed, candles, realTick.latestTick, chartSymbol, chartTimeframe]);
+
   const safePortfolio = useMemo(() => sanitizeQuantPortfolioInput(portfolio), [portfolio]);
   const snapshot = useMemo(() => candles.length
     ? computeQuantSupervisionSnapshot(chartSymbol, chartTimeframe, candles, safePortfolio) : null,
@@ -434,6 +489,8 @@ export function AiRiskSupervisionCard({
         : t(`${money(snapshot.portfolioRiskAudit.dailyDdBufferUsd)} remaining`, `เหลือ ${money(snapshot.portfolioRiskAudit.dailyDdBufferUsd)}`) },
   ] : [];
 
+  const activeTick = realTick.latestTick;
+
   return (
     <section className="card risk-supervision" aria-label={t('AI Risk & Market Structure Supervision', 'การกำกับความเสี่ยงและโครงสร้างตลาดด้วย AI')}>
       <header className="risk-sv-header">
@@ -461,18 +518,95 @@ export function AiRiskSupervisionCard({
           </label>
         </div>
       </header>
+
+      {/* Strict Real-Tick Telemetry Tape */}
+      <div className="rt-tape" aria-label={t('Real-tick telemetry tape', 'แถบข้อมูลทิกจริง')}>
+        <div className="rt-tape-lead">
+          <span className="rt-tape-pill" data-status={realTick.status}>
+            <i aria-hidden="true" />
+            {realTick.status === 'LIVE'
+              ? 'STRICT REAL-TICK'
+              : realTick.status === 'CONNECTING'
+                ? t('CONNECTING', 'กำลังเชื่อมต่อ')
+                : t('AWAITING FEED', 'รอฟีดทางการ')}
+          </span>
+          <span className="rt-tape-provider">
+            <Radio size={13} aria-hidden="true" />
+            {activeTick?.source ?? feed?.source ?? t('Official feed required', 'ต้องใช้ฟีดข้อมูลทางการ')}
+          </span>
+        </div>
+        <div className="rt-tape-metrics mono">
+          <span className="rt-tape-kv">
+            <small>BID</small>
+            <strong>{activeTick ? formatChartPrice(activeTick.bid, chartSymbol) : '—'}</strong>
+          </span>
+          <span className="rt-tape-kv">
+            <small>ASK</small>
+            <strong>{activeTick ? formatChartPrice(activeTick.ask, chartSymbol) : '—'}</strong>
+          </span>
+          <span className="rt-tape-kv">
+            <small>{t('SPREAD', 'สเปรด')}</small>
+            <strong>{activeTick ? `${activeTick.spreadPips.toFixed(1)} pips` : '—'}</strong>
+          </span>
+          <span className="rt-tape-kv">
+            <small>{t('RATE', 'ความเร็ว')}</small>
+            <strong>{realTick.status === 'LIVE' ? `${realTick.ticksPerSec.toFixed(1)}/s` : '—'}</strong>
+          </span>
+        </div>
+        {!hasTwelveDataKey && chartSymbol !== 'BTCUSD' && (
+          <div className="rt-tape-action">
+            <AiAndDataKeysDialogButton
+              uid={uid}
+              lang={lang}
+              statusScope="twelvedata"
+              buttonLabel={t('BYOK Keys (Twelve Data)', 'คีย์ BYOK (Twelve Data)')}
+            />
+          </div>
+        )}
+      </div>
+
       {!feed || !snapshot ? (
-        <p className="risk-sv-status" role="status">
-          {chartError ? t('Candle feed unavailable. Waiting for the next update.', 'ดึงข้อมูลแท่งราคาไม่ได้ กำลังรออัปเดตครั้งถัดไป')
-            : chartLoading || !feed ? t('Loading candle history…', 'กำลังโหลดข้อมูลแท่งราคา…')
-              : t('The feed returned no valid candles.', 'ไม่พบข้อมูลแท่งราคาที่ใช้ได้')}
-        </p>
+        realTick.status === 'AWAITING_FEED' ? (
+          <div className="rt-tape-callout" role="status">
+            <div className="rt-tape-callout-copy">
+              <strong>
+                <ShieldAlert size={15} aria-hidden="true" />
+                {t(
+                  `Strict Real-Tick Mode — Official Feed Required for ${chartSymbol}`,
+                  `โหมด Strict Real-Tick — ต้องเชื่อมต่อฟีดทางการสำหรับ ${chartSymbol}`
+                )}
+              </strong>
+              <p>
+                {t(
+                  'Yahoo Finance and scraping proxies are permanently disabled to guarantee institutional real-tick integrity. Connect a personal Twelve Data BYOK key (WebSocket + 120-bar OHLCV) or push live ticks from your MT5 Live Bridge.',
+                  'ปิดการดึงข้อมูลจาก Yahoo Finance และพร็อกซีที่ไม่เป็นทางการถาวรเพื่อความถูกต้องระดับสถาบัน กรุณาเชื่อมต่อคีย์ Twelve Data BYOK ส่วนตัว (WebSocket + แท่งเทียน 120 แท่ง) หรือส่งทิกสดจาก MT5 Live Bridge'
+                )}
+              </p>
+            </div>
+            <AiAndDataKeysDialogButton
+              uid={uid}
+              lang={lang}
+              statusScope="twelvedata"
+              buttonLabel={t('Open BYOK Keys (Twelve Data)', 'เปิดคีย์ BYOK (Twelve Data)')}
+            />
+          </div>
+        ) : (
+          <p className="risk-sv-status" role="status">
+            {chartLoading || realTick.status === 'CONNECTING'
+              ? t('Connecting strict real-tick feed…', 'กำลังเชื่อมต่อฟีดทิกจริง…')
+              : chartError
+                ? t('Waiting for official real ticks to build live candles…', 'กำลังรอทิกจริงจากแหล่งทางการเพื่อสร้างแท่งเทียนสด…')
+                : t('The feed returned no valid candles.', 'ไม่พบข้อมูลแท่งราคาที่ใช้ได้')}
+          </p>
+        )
       ) : (
         <>
           <p className="risk-sv-feed mono">
-            {feed.source} · {snapshot.candleCount} {t('candles', 'แท่ง')} · {chartError || feed.staleCache
-              ? t('Showing the last available feed', 'แสดงข้อมูลล่าสุดที่มี')
-              : t('Feed updated', 'อัปเดตเมื่อ')}{' '}
+            {feed.source} · {snapshot.candleCount} {t('candles', 'แท่ง')} · {!rawFeed
+              ? t('Building live real-tick bars (add Twelve Data BYOK for 120-bar history)', 'กำลังสร้างแท่งจากทิกจริงสด (เพิ่มคีย์ Twelve Data BYOK เพื่อดูย้อนหลัง 120 แท่ง)')
+              : chartError || feed.staleCache
+                ? t('Showing the last available feed', 'แสดงข้อมูลล่าสุดที่มี')
+                : t('Feed updated', 'อัปเดตเมื่อ')}{' '}
             <time dateTime={feed.fetchedAt}>{new Date(feed.fetchedAt).toLocaleTimeString(lang, { timeZone: 'Asia/Bangkok', hour12: false })} ICT</time>
           </p>
           <SupervisionChart key={marketKey} candles={candles} snapshot={snapshot} lang={lang} />

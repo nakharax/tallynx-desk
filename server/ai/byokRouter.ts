@@ -1,8 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import express, { type RequestHandler } from 'express';
 import {
-  AI_HEADERS, AI_MODEL_CATALOG, CODEX_CALLBACK_URI, asRecord, buildDatabentoRequestHeaders, normalizeCodexAccountId, normalizeHeaderSecret,
-  readCodexOauthCredential,
+  AI_HEADERS, AI_MODEL_CATALOG, CODEX_CALLBACK_URI, asRecord, buildDatabentoRequestHeaders,
+  buildTwelveDataRequestHeaders, normalizeCodexAccountId, normalizeHeaderSecret, readCodexOauthCredential,
 } from '../../src/utils/aiProviderConfig.js';
 import { GEMINI_DECISION_MODEL, GEMINI_FLASH_LITE_31, GEMINI_FLASH_LITE_35, GEMINI_38_LIVE } from '../../src/utils/geminiOrchestrator.js';
 import { CODEX_ORIGINATOR, aiRateSubject, readPersonalAiConnection, verifyPersonalAiConnection } from './byokProvider.js';
@@ -186,8 +186,17 @@ export function createByokRouter(deps: ByokRouterDependencies) {
   router.post('/ai/byok/verify', limited('byok-verify', 40, async (req, res) => {
     const connection = readPersonalAiConnection(req);
     const dataKey = buildDatabentoRequestHeaders(req.get(AI_HEADERS.databento))[AI_HEADERS.databento];
+    const twelveKey = buildTwelveDataRequestHeaders(req.get(AI_HEADERS.twelveData))[AI_HEADERS.twelveData];
     const checkDatabento = req.get(AI_HEADERS.databento) !== undefined;
-    if (checkDatabento ? !dataKey || req.get(AI_HEADERS.provider) !== undefined : !connection) {
+    const checkTwelveData = req.get(AI_HEADERS.twelveData) !== undefined;
+    const hasAiProvider = req.get(AI_HEADERS.provider) !== undefined;
+    const activeKinds = Number(checkDatabento) + Number(checkTwelveData) + Number(hasAiProvider);
+    if (
+      activeKinds !== 1 ||
+      (checkDatabento && !dataKey) ||
+      (checkTwelveData && !twelveKey) ||
+      (hasAiProvider && !connection)
+    ) {
       res.status(400).json({ ok: false, code: 'INVALID_CREDENTIAL', error: 'Enter a valid credential for one provider.' });
       return;
     }
@@ -200,6 +209,24 @@ export function createByokRouter(deps: ByokRouterDependencies) {
       });
       status = response.status;
       await response.body?.cancel();
+    } else if (checkTwelveData && twelveKey) {
+      const response = await fetcher(
+        `https://api.twelvedata.com/api_usage?apikey=${encodeURIComponent(twelveKey)}`,
+        {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(8_000),
+          redirect: 'error',
+        },
+      );
+      status = response.status;
+      if (response.ok) {
+        const body = asRecord(await response.json().catch(() => null));
+        if (body?.status === 'error' || body?.code === 401 || body?.code === 403) {
+          status = 401;
+        }
+      } else {
+        await response.body?.cancel();
+      }
     } else if (connection) {
       status = await verifyPersonalAiConnection(connection, fetcher);
     } else {
@@ -213,7 +240,7 @@ export function createByokRouter(deps: ByokRouterDependencies) {
       });
       return;
     }
-    res.json({ ok: true, provider: checkDatabento ? 'databento' : connection?.provider });
+    res.json({ ok: true, provider: checkDatabento ? 'databento' : checkTwelveData ? 'twelvedata' : connection?.provider });
   }));
 
   return router;

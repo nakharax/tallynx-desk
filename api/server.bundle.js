@@ -2692,6 +2692,7 @@ var AI_HEADERS = {
   key: "X-TallyNX-AI-Key",
   account: "X-TallyNX-Codex-Account-Id",
   databento: "X-TallyNX-Databento-Key",
+  twelveData: "X-TallyNX-TwelveData-Key",
   oauthCode: "X-TallyNX-Codex-Code",
   oauthVerifier: "X-TallyNX-Codex-Verifier",
   oauthState: "X-TallyNX-Codex-State"
@@ -2803,6 +2804,10 @@ function isByokKeyFormat(provider, key, accountId) {
 function buildDatabentoRequestHeaders(key) {
   const clean = normalizeHeaderSecret(key, 256);
   return clean && /^[a-zA-Z0-9_-]+$/.test(clean) ? { [AI_HEADERS.databento]: clean } : {};
+}
+function buildTwelveDataRequestHeaders(key) {
+  const clean = normalizeHeaderSecret(key, 64);
+  return clean && /^[a-zA-Z0-9_-]{16,64}$/.test(clean) ? { [AI_HEADERS.twelveData]: clean } : {};
 }
 function displayString(value, limit) {
   return typeof value === "string" && value.length > 0 && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value) ? value : void 0;
@@ -3771,8 +3776,12 @@ function createByokRouter(deps) {
   router.post("/ai/byok/verify", limited("byok-verify", 40, async (req, res) => {
     const connection = readPersonalAiConnection(req);
     const dataKey = buildDatabentoRequestHeaders(req.get(AI_HEADERS.databento))[AI_HEADERS.databento];
+    const twelveKey = buildTwelveDataRequestHeaders(req.get(AI_HEADERS.twelveData))[AI_HEADERS.twelveData];
     const checkDatabento = req.get(AI_HEADERS.databento) !== void 0;
-    if (checkDatabento ? !dataKey || req.get(AI_HEADERS.provider) !== void 0 : !connection) {
+    const checkTwelveData = req.get(AI_HEADERS.twelveData) !== void 0;
+    const hasAiProvider = req.get(AI_HEADERS.provider) !== void 0;
+    const activeKinds = Number(checkDatabento) + Number(checkTwelveData) + Number(hasAiProvider);
+    if (activeKinds !== 1 || checkDatabento && !dataKey || checkTwelveData && !twelveKey || hasAiProvider && !connection) {
       res.status(400).json({ ok: false, code: "INVALID_CREDENTIAL", error: "Enter a valid credential for one provider." });
       return;
     }
@@ -3785,6 +3794,24 @@ function createByokRouter(deps) {
       });
       status = response.status;
       await response.body?.cancel();
+    } else if (checkTwelveData && twelveKey) {
+      const response = await fetcher(
+        `https://api.twelvedata.com/api_usage?apikey=${encodeURIComponent(twelveKey)}`,
+        {
+          headers: { Accept: "application/json" },
+          signal: AbortSignal.timeout(8e3),
+          redirect: "error"
+        }
+      );
+      status = response.status;
+      if (response.ok) {
+        const body = asRecord(await response.json().catch(() => null));
+        if (body?.status === "error" || body?.code === 401 || body?.code === 403) {
+          status = 401;
+        }
+      } else {
+        await response.body?.cancel();
+      }
     } else if (connection) {
       status = await verifyPersonalAiConnection(connection, fetcher);
     } else {
@@ -3799,7 +3826,7 @@ function createByokRouter(deps) {
       });
       return;
     }
-    res.json({ ok: true, provider: checkDatabento ? "databento" : connection?.provider });
+    res.json({ ok: true, provider: checkDatabento ? "databento" : checkTwelveData ? "twelvedata" : connection?.provider });
   }));
   return router;
 }
@@ -4110,20 +4137,20 @@ var PUBLIC_TTL = 15e3;
 var DATABENTO_BASE = "https://hist.databento.com/v0/";
 var DATASET = "GLBX.MDP3";
 var TIMEFRAME_CONFIG = {
-  "5m": { interval: "5m", range: "5d", ms: 5 * MINUTE, schema: "ohlcv-1m", sourceMs: MINUTE, days: 5 },
-  "15m": { interval: "15m", range: "5d", ms: 15 * MINUTE, schema: "ohlcv-1m", sourceMs: MINUTE, days: 7 },
-  "1h": { interval: "60m", range: "1mo", ms: HOUR, schema: "ohlcv-1h", sourceMs: HOUR, days: 30 },
-  "4h": { interval: "60m", range: "3mo", ms: 4 * HOUR, schema: "ohlcv-1h", sourceMs: HOUR, days: 90 },
-  "1d": { interval: "1d", range: "6mo", ms: DAY, schema: "ohlcv-1d", sourceMs: DAY, days: 180 }
+  "5m": { ms: 5 * MINUTE, schema: "ohlcv-1m", sourceMs: MINUTE, days: 5 },
+  "15m": { ms: 15 * MINUTE, schema: "ohlcv-1m", sourceMs: MINUTE, days: 7 },
+  "1h": { ms: HOUR, schema: "ohlcv-1h", sourceMs: HOUR, days: 30 },
+  "4h": { ms: 4 * HOUR, schema: "ohlcv-1h", sourceMs: HOUR, days: 90 },
+  "1d": { ms: DAY, schema: "ohlcv-1d", sourceMs: DAY, days: 180 }
 };
 var DATABENTO_NOTES = {
-  public: null,
-  used: "GC bars are from your Databento historical feed. The spot quote is fetched separately.",
-  "invalid-key": "The Databento key format is invalid. Using public Yahoo Finance GC=F bars.",
-  "access-denied": "Databento denied access to GC history. Using public Yahoo Finance GC=F bars.",
-  empty: "Databento returned no usable GC bars. Using public Yahoo Finance GC=F bars.",
-  timeout: "The Databento request timed out. Using public Yahoo Finance GC=F bars.",
-  unavailable: "Databento is currently unavailable. Using public Yahoo Finance GC=F bars."
+  public: "Strict Real-Tick Mode: Yahoo Finance GC=F fallback is disabled. Add your personal Databento API key (GLBX.MDP3) to load official COMEX gold futures bars.",
+  used: "GC bars are loaded from your official Databento GLBX.MDP3 feed paired with live Swissquote XAU/USD institutional BBO.",
+  "invalid-key": "The Databento key format is invalid. Provide a valid Databento API key to load official GLBX.MDP3 bars.",
+  "access-denied": "Databento denied access to GLBX.MDP3 GC history. Verify your Databento key and CME Globex entitlement.",
+  empty: "Databento returned no usable GC bars for the requested timeframe window.",
+  timeout: "The Databento GLBX.MDP3 request timed out. Try refreshing shortly.",
+  unavailable: "Databento GLBX.MDP3 is currently unavailable. Try refreshing shortly."
 };
 function createPublicCache(load) {
   const entries = /* @__PURE__ */ new Map();
@@ -4176,41 +4203,6 @@ function aggregateBars(candles, ms) {
     prior.volume = (prior.volume ?? 0) + (candle.volume ?? 0);
   }
   return [...buckets.values()];
-}
-function array(value) {
-  return Array.isArray(value) ? value : [];
-}
-async function loadYahooBars(symbol, timeframe) {
-  try {
-    const { interval, range, ms } = TIMEFRAME_CONFIG[timeframe];
-    const url = new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`);
-    url.search = new URLSearchParams({ interval, range }).toString();
-    const response = await fetch(url, {
-      headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0 (TallyNXDesk/3.2)" },
-      signal: AbortSignal.timeout(symbol === "GC=F" ? 7e3 : 4e3)
-    });
-    if (!response.ok) return null;
-    const payload = asRecord(await response.json());
-    const result = asRecord(array(asRecord(payload?.chart)?.result)[0]);
-    const quote = asRecord(array(asRecord(result?.indicators)?.quote)[0]);
-    const timestamps = array(result?.timestamp);
-    const open = array(quote?.open);
-    const high = array(quote?.high);
-    const low = array(quote?.low);
-    const close = array(quote?.close);
-    const volume = array(quote?.volume);
-    const candles = [];
-    timestamps.forEach((timestamp, index) => {
-      if (!positiveNumber(timestamp)) return;
-      const candle = makeCandle(timestamp * 1e3, open[index], high[index], low[index], close[index], volume[index]);
-      if (candle) candles.push(candle);
-    });
-    if (!candles.length) return null;
-    candles.sort((a, b) => a.ts - b.ts);
-    return timeframe === "4h" ? aggregateBars(candles, ms) : candles;
-  } catch {
-    return null;
-  }
 }
 function upstreamStatus(status) {
   return [401, 402, 403].includes(status) ? "access-denied" : "unavailable";
@@ -4291,8 +4283,6 @@ async function loadDatabentoBars(key, timeframe) {
 }
 function createComexBridgeRouter({ fetchLiveSpotQuote }) {
   const router = Router2();
-  const getPublicGc = createPublicCache((timeframe) => loadYahooBars("GC=F", timeframe));
-  const getSpotHistory = createPublicCache((timeframe) => loadYahooBars("XAUUSD=X", timeframe));
   const getSpotQuote = createPublicCache(async (symbol) => {
     try {
       const quote = await fetchLiveSpotQuote(symbol);
@@ -4303,63 +4293,73 @@ function createComexBridgeRouter({ fetchLiveSpotQuote }) {
   });
   router.get("/bridge/comex-gold", async (req, res) => {
     const header = req.get(AI_HEADERS.databento);
-    res.set("Cache-Control", header === void 0 ? "no-store" : "private, no-store");
+    res.set("Cache-Control", "private, no-store");
     const timeframe = COMEX_TIMEFRAMES.find((tf) => tf === (req.query.timeframe ?? "15m"));
     if (!timeframe) {
-      res.status(400).json({ error: "Unsupported COMEX bridge timeframe." });
+      res.status(400).json({ ok: false, strictRealTick: true, error: "Unsupported COMEX bridge timeframe." });
       return;
     }
     const binsQuery = typeof req.query.bins === "string" ? Number(req.query.bins) : NaN;
     const bins = Number.isFinite(binsQuery) ? Math.min(48, Math.max(10, Math.trunc(binsQuery))) : 24;
     const key = buildDatabentoRequestHeaders(header)[AI_HEADERS.databento];
+    if (!key) {
+      const databentoStatus = header === void 0 ? "public" : "invalid-key";
+      res.status(422).json({
+        ok: false,
+        strictRealTick: true,
+        databentoStatus,
+        databentoNote: DATABENTO_NOTES[databentoStatus],
+        error: DATABENTO_NOTES[databentoStatus]
+      });
+      return;
+    }
     try {
-      const futures = async () => {
-        const databento = key ? await loadDatabentoBars(key, timeframe) : null;
-        return {
-          status: databento?.status ?? (header === void 0 ? "public" : "invalid-key"),
-          candles: databento?.candles ?? await getPublicGc(timeframe)
-        };
-      };
-      const [spotPrice, spotHistory, { status, candles }] = await Promise.all([
+      const [spotPrice, databento] = await Promise.all([
         getSpotQuote("XAUUSD"),
-        getSpotHistory(timeframe),
-        futures()
+        loadDatabentoBars(key, timeframe)
       ]);
-      const last = candles?.at(-1);
-      if (!candles || !last || spotPrice === null) {
-        res.status(502).json({ error: "COMEX futures or the XAU/USD spot quote is unavailable." });
+      if (databento.status !== "used" || !databento.candles.length) {
+        const databentoStatus = databento.status === "used" ? "empty" : databento.status;
+        res.status(422).json({
+          ok: false,
+          strictRealTick: true,
+          databentoStatus,
+          databentoNote: DATABENTO_NOTES[databentoStatus],
+          error: DATABENTO_NOTES[databentoStatus]
+        });
         return;
       }
-      const { ms } = TIMEFRAME_CONFIG[timeframe];
-      const historicalSpot = new Map(spotHistory?.map((bar) => [bucketStart(bar.ts, ms), bar.close]));
-      const gcPrices = [];
-      const xauPrices = [];
-      const latestBucket = bucketStart(last.ts, ms);
-      for (const candle of candles) {
-        const bucket = bucketStart(candle.ts, ms);
-        if (bucket >= latestBucket) break;
-        const spotClose = historicalSpot.get(bucket);
-        if (spotClose === void 0) continue;
-        gcPrices.push(candle.close);
-        xauPrices.push(spotClose);
+      const last = databento.candles.at(-1);
+      if (!last || spotPrice === null) {
+        res.status(502).json({
+          ok: false,
+          strictRealTick: true,
+          databentoStatus: "used",
+          databentoNote: "Official Swissquote XAU/USD spot quote is temporarily unavailable.",
+          error: "Official Swissquote XAU/USD spot quote is temporarily unavailable."
+        });
+        return;
       }
-      gcPrices.push(last.close);
-      xauPrices.push(spotPrice);
-      const databentoUsed = status === "used";
       res.json(buildComexBridgeSnapshot({
         timeframe,
         bins,
-        candles,
-        gcPrices,
-        xauPrices,
+        candles: databento.candles,
+        gcPrices: [last.close],
+        xauPrices: [spotPrice],
         fetchedAt: (/* @__PURE__ */ new Date()).toISOString(),
-        databentoUsed,
-        databentoStatus: status,
-        databentoNote: DATABENTO_NOTES[status],
-        dataSource: databentoUsed ? "Databento GLBX.MDP3 (BYOK) + Live XAU Spot" : "Yahoo Finance GC=F + Live XAU Spot"
+        databentoUsed: true,
+        databentoStatus: "used",
+        databentoNote: DATABENTO_NOTES.used,
+        dataSource: "Databento GLBX.MDP3 (BYOK) + Swissquote XAU/USD BBO"
       }));
     } catch {
-      res.status(502).json({ error: "COMEX bridge data is currently unavailable." });
+      res.status(422).json({
+        ok: false,
+        strictRealTick: true,
+        databentoStatus: "unavailable",
+        databentoNote: DATABENTO_NOTES.unavailable,
+        error: DATABENTO_NOTES.unavailable
+      });
     }
   });
   return router;
@@ -6798,49 +6798,6 @@ var TIMEFRAME_MS_MAP = {
   "4h": 4 * 60 * 60 * 1e3,
   "1d": 24 * 60 * 60 * 1e3
 };
-function calibrateCandlesToLiveSpot(candles, liveSpotPrice, timeframe, shiftWholeSeries) {
-  if (!Number.isFinite(liveSpotPrice) || liveSpotPrice <= 0 || candles.length === 0) {
-    return candles;
-  }
-  const last = candles[candles.length - 1];
-  const rawDelta = liveSpotPrice - last.close;
-  if (Math.abs(rawDelta) / liveSpotPrice > 0.05) {
-    return candles;
-  }
-  let series = candles.map((c) => ({ ...c }));
-  if (shiftWholeSeries && Math.abs(rawDelta) > 1e-8) {
-    series = series.map((c) => ({
-      ...c,
-      open: +(c.open + rawDelta).toFixed(4),
-      high: +(c.high + rawDelta).toFixed(4),
-      low: +(c.low + rawDelta).toFixed(4),
-      close: +(c.close + rawDelta).toFixed(4)
-    }));
-  }
-  const latest = series[series.length - 1];
-  const tfMs = TIMEFRAME_MS_MAP[timeframe] || 15 * 60 * 1e3;
-  const nowMs = Date.now();
-  const isStaleBar = nowMs - latest.ts > tfMs * 1.5;
-  if (isStaleBar) {
-    const dt = new Date(nowMs);
-    const label = timeframe === "1d" ? dt.toISOString().slice(5, 10) : `${dt.toISOString().slice(5, 10)} ${dt.toISOString().slice(11, 16)}`;
-    const prevClose = latest.close;
-    series.push({
-      ts: nowMs,
-      timeLabel: label,
-      open: prevClose,
-      high: Math.max(prevClose, liveSpotPrice),
-      low: Math.min(prevClose, liveSpotPrice),
-      close: +liveSpotPrice.toFixed(4),
-      volume: 0
-    });
-  } else {
-    latest.close = +liveSpotPrice.toFixed(4);
-    latest.high = +Math.max(latest.high, liveSpotPrice).toFixed(4);
-    latest.low = +Math.min(latest.low, liveSpotPrice).toFixed(4);
-  }
-  return series;
-}
 function computeLiveChartTelemetryFromCandles(symbol, timeframe, candles, source) {
   const valid = candles.filter(
     (c) => Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close) && c.close > 0
@@ -7129,6 +7086,219 @@ var LiveChartResponseCache = class {
 // src/utils/liveAudioUtils.ts
 function stripMarkdownForSpeech(text) {
   return String(text || "").replace(/```[\s\S]*?```/g, " (\u0E14\u0E39\u0E42\u0E04\u0E49\u0E14\u0E2B\u0E23\u0E37\u0E2D\u0E15\u0E32\u0E23\u0E32\u0E07\u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E08\u0E2D) ").replace(/\|[^\n]+\|/g, " ").replace(/[#>*_`~]+/g, " ").replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1").replace(/\s+/g, " ").trim();
+}
+
+// src/utils/realTickEngine.ts
+import Decimal5 from "decimal.js";
+var MINUTE_MS2 = 6e4;
+var HOUR_MS = 60 * MINUTE_MS2;
+var DAY_MS = 24 * HOUR_MS;
+var TIMEFRAME_MS = {
+  "5m": 5 * MINUTE_MS2,
+  "15m": 15 * MINUTE_MS2,
+  "1h": HOUR_MS,
+  "4h": 4 * HOUR_MS,
+  "1d": DAY_MS
+};
+var TWELVE_DATA_SYMBOLS = {
+  XAUUSD: "XAU/USD",
+  EURUSD: "EUR/USD",
+  GBPUSD: "GBP/USD",
+  USDJPY: "USD/JPY",
+  BTCUSD: "BTC/USD",
+  NAS100: "NDX",
+  US30: "DJI"
+};
+var TWELVE_DATA_TO_CANONICAL = {
+  "XAU/USD": "XAUUSD",
+  "EUR/USD": "EURUSD",
+  "GBP/USD": "GBPUSD",
+  "USD/JPY": "USDJPY",
+  "BTC/USD": "BTCUSD",
+  NDX: "NAS100",
+  DJI: "US30"
+};
+function positiveNumber2(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+function nonNegativeNumber(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? value : 0;
+  }
+  if (typeof value === "string") {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  }
+  return 0;
+}
+function normalizeEpochMs(value, fallbackNowMs) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value < 1e12 ? Math.trunc(value * 1e3) : Math.trunc(value);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return fallbackNowMs;
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return numeric < 1e12 ? Math.trunc(numeric * 1e3) : Math.trunc(numeric);
+    }
+    const parsedIso = Date.parse(trimmed);
+    if (Number.isFinite(parsedIso) && parsedIso > 0) return parsedIso;
+  }
+  return fallbackNowMs;
+}
+function normalizeMarketSymbol(raw) {
+  if (typeof raw !== "string") return "";
+  const upper = raw.trim().toUpperCase();
+  if (!upper) return "";
+  const direct = TWELVE_DATA_TO_CANONICAL[upper];
+  if (direct) return direct;
+  const compact = upper.replace(/[^A-Z0-9]/g, "");
+  if (compact.startsWith("XAUUSD") || compact.startsWith("GOLD")) return "XAUUSD";
+  if (compact.startsWith("EURUSD")) return "EURUSD";
+  if (compact.startsWith("GBPUSD")) return "GBPUSD";
+  if (compact.startsWith("USDJPY")) return "USDJPY";
+  if (compact.startsWith("BTCUSDT") || compact.startsWith("BTCUSD")) return "BTCUSD";
+  if (compact.startsWith("NAS100") || compact.startsWith("USTEC") || compact.startsWith("US100") || compact === "NDX") {
+    return "NAS100";
+  }
+  if (compact.startsWith("US30") || compact.startsWith("DJ30") || compact.startsWith("WS30") || compact === "DJI") {
+    return "US30";
+  }
+  return compact;
+}
+function timeframeToMs(tf) {
+  const key = tf.trim().toLowerCase();
+  return TIMEFRAME_MS[key] ?? TIMEFRAME_MS["15m"];
+}
+function toTwelveDataSymbol(symbol) {
+  const canonical = normalizeMarketSymbol(symbol);
+  if (TWELVE_DATA_SYMBOLS[canonical]) return TWELVE_DATA_SYMBOLS[canonical];
+  if (/^[A-Z]{6}$/.test(canonical)) {
+    return `${canonical.slice(0, 3)}/${canonical.slice(3)}`;
+  }
+  return canonical || symbol.trim().toUpperCase();
+}
+function calculateSpreadPips(symbol, bid, ask) {
+  if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0) return 0;
+  const diff = new Decimal5(ask).minus(bid);
+  if (diff.lte(0)) return 0;
+  const canonical = normalizeMarketSymbol(symbol);
+  let pipSize = new Decimal5("0.0001");
+  if (canonical === "XAUUSD" || canonical === "XAGUSD") {
+    pipSize = new Decimal5("0.1");
+  } else if (canonical.endsWith("JPY")) {
+    pipSize = new Decimal5("0.01");
+  } else if (canonical === "BTCUSD" || canonical === "NAS100" || canonical === "US30") {
+    pipSize = new Decimal5("1");
+  }
+  return diff.div(pipSize).toDecimalPlaces(2, Decimal5.ROUND_HALF_UP).toNumber();
+}
+function formatCandleTimeLabel(bucketTs, timeframe) {
+  const iso = new Date(bucketTs).toISOString();
+  return timeframe.trim().toLowerCase() === "1d" ? iso.slice(5, 10) : `${iso.slice(5, 10)} ${iso.slice(11, 16)}`;
+}
+function applyTickToCandles(candles, tick, timeframe, maxBars = 240) {
+  const cap = Number.isFinite(maxBars) && maxBars > 0 ? Math.trunc(maxBars) : 240;
+  const base = candles.map((c) => ({ ...c }));
+  if (!Number.isFinite(tick.mid) || tick.mid <= 0 || !Number.isFinite(tick.tsMs) || tick.tsMs <= 0) {
+    return base.length > cap ? base.slice(-cap) : base;
+  }
+  const tfMs = timeframeToMs(timeframe);
+  const bucketTs = Math.floor(tick.tsMs / tfMs) * tfMs;
+  const tickVol = Number.isFinite(tick.volume) && tick.volume > 0 ? tick.volume : 0;
+  if (base.length === 0) {
+    return [
+      {
+        ts: bucketTs,
+        timeLabel: formatCandleTimeLabel(bucketTs, timeframe),
+        open: tick.mid,
+        high: tick.mid,
+        low: tick.mid,
+        close: tick.mid,
+        volume: tickVol
+      }
+    ];
+  }
+  const lastIndex = base.length - 1;
+  const last = base[lastIndex];
+  const lastBucketTs = Math.floor(last.ts / tfMs) * tfMs;
+  if (bucketTs < lastBucketTs) {
+    return base.length > cap ? base.slice(-cap) : base;
+  }
+  if (bucketTs === lastBucketTs) {
+    base[lastIndex] = {
+      ...last,
+      high: Math.max(last.high, tick.mid),
+      low: Math.min(last.low, tick.mid),
+      close: tick.mid,
+      volume: (last.volume ?? 0) + tickVol
+    };
+  } else {
+    base.push({
+      ts: bucketTs,
+      timeLabel: formatCandleTimeLabel(bucketTs, timeframe),
+      open: tick.mid,
+      high: tick.mid,
+      low: tick.mid,
+      close: tick.mid,
+      volume: tickVol
+    });
+  }
+  return base.length > cap ? base.slice(-cap) : base;
+}
+function normalizeMt5LiveTick(raw, defaultBroker) {
+  const obj = asRecord(raw);
+  if (!obj) return null;
+  const symbol = normalizeMarketSymbol(obj.symbol ?? obj.sym ?? obj.instrument);
+  if (!symbol) return null;
+  const rawBid = positiveNumber2(obj.bid);
+  const rawAsk = positiveNumber2(obj.ask);
+  const rawLast = positiveNumber2(obj.last ?? obj.price ?? obj.mid);
+  let bid;
+  let ask;
+  if (rawBid !== null && rawAsk !== null) {
+    if (rawAsk < rawBid) return null;
+    bid = rawBid;
+    ask = rawAsk;
+  } else if (rawLast !== null) {
+    bid = rawLast;
+    ask = rawLast;
+  } else {
+    return null;
+  }
+  const decBid = new Decimal5(bid);
+  const decAsk = new Decimal5(ask);
+  const mid = decBid.plus(decAsk).div(2).toNumber();
+  const spread = decAsk.minus(decBid).toNumber();
+  const nowMs = Date.now();
+  const tsMs = normalizeEpochMs(obj.tsMs ?? obj.timeMsc ?? obj.time_msc ?? obj.timestamp ?? obj.time, nowMs);
+  const volume = nonNegativeNumber(obj.volume ?? obj.tickVolume ?? obj.volumeReal ?? obj.volume_real);
+  const brokerRaw = typeof obj.broker === "string" && obj.broker.trim() ? obj.broker.trim() : typeof obj.source === "string" && obj.source.trim() ? obj.source.trim() : defaultBroker?.trim();
+  const source = brokerRaw ? brokerRaw.startsWith("MT5") ? brokerRaw : `MT5 Broker (${brokerRaw})` : "MT5 Live Bridge Broker";
+  const latencyRaw = typeof obj.latencyMs === "number" && Number.isFinite(obj.latencyMs) && obj.latencyMs >= 0 ? Math.trunc(obj.latencyMs) : void 0;
+  return {
+    symbol,
+    bid,
+    ask,
+    mid,
+    spread,
+    spreadPips: calculateSpreadPips(symbol, bid, ask),
+    volume,
+    tsMs,
+    source,
+    sourceKind: "MT5_BROKER",
+    ...latencyRaw !== void 0 ? { latencyMs: latencyRaw } : {}
+  };
 }
 
 // server.ts
@@ -7487,248 +7657,411 @@ function createApp() {
     } catch {
     }
   }
-  const SYMBOL_TO_YAHOO = {
-    XAUUSD: ["GC=F", "XAUUSD=X"],
-    EURUSD: ["EURUSD=X"],
-    GBPUSD: ["GBPUSD=X"],
-    USDJPY: ["USDJPY=X"],
-    NAS100: ["NQ=F", "^NDX"],
-    US30: ["YM=F", "^DJI"],
-    BTCUSD: ["BTC-USD"]
+  const SUPPORTED_CHART_TIMEFRAMES = /* @__PURE__ */ new Set(["5m", "15m", "1h", "4h", "1d"]);
+  const SWISSQUOTE_PAIRS = {
+    XAUUSD: ["XAU", "USD"],
+    EURUSD: ["EUR", "USD"],
+    GBPUSD: ["GBP", "USD"],
+    USDJPY: ["USD", "JPY"]
   };
-  async function fetchTradingViewScanQuote(marketPath, tickers) {
-    try {
-      const resp = await fetch(`https://scanner.tradingview.com/${marketPath}/scan`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          "User-Agent": "Mozilla/5.0 (TallyNXDesk/3.2)"
-        },
-        body: JSON.stringify({
-          symbols: { tickers },
-          columns: ["close"]
-        }),
-        signal: AbortSignal.timeout(4e3)
-      });
-      if (!resp.ok) return null;
-      const json = await resp.json();
-      const rows = json.data || [];
-      for (const t of tickers) {
-        const match = rows.find((r) => r.s === t);
-        const px = match?.d?.[0];
-        if (typeof px === "number" && Number.isFinite(px) && px > 0) {
-          return { price: px, label: `${t} Live` };
-        }
-      }
-      return null;
-    } catch {
-      return null;
+  const TWELVE_DATA_INTERVALS = {
+    "5m": "5min",
+    "15m": "15min",
+    "1h": "1h",
+    "4h": "4h",
+    "1d": "1day"
+  };
+  const MAX_TICK_STORE_KEYS = 512;
+  const MAX_TICKS_PER_SYMBOL = 300;
+  const MT5_TICK_FRESHNESS_MS = 3e4;
+  const mt5LatestTickStore = /* @__PURE__ */ new Map();
+  const mt5TickHistoryStore = /* @__PURE__ */ new Map();
+  const swissquoteTickBuffers = /* @__PURE__ */ new Map();
+  function recordMt5Tick(keyHash, tick) {
+    const storeKey = `${keyHash}:${tick.symbol}`;
+    mt5LatestTickStore.set(storeKey, tick);
+    if (mt5LatestTickStore.size > MAX_TICK_STORE_KEYS) {
+      const oldest = mt5LatestTickStore.keys().next().value;
+      if (oldest) mt5LatestTickStore.delete(oldest);
+    }
+    const ring = mt5TickHistoryStore.get(storeKey) ?? [];
+    ring.push(tick);
+    if (ring.length > MAX_TICKS_PER_SYMBOL) {
+      ring.splice(0, ring.length - MAX_TICKS_PER_SYMBOL);
+    }
+    mt5TickHistoryStore.set(storeKey, ring);
+    if (mt5TickHistoryStore.size > MAX_TICK_STORE_KEYS) {
+      const oldest = mt5TickHistoryStore.keys().next().value;
+      if (oldest) mt5TickHistoryStore.delete(oldest);
     }
   }
-  async function fetchSwissquoteSpotQuote(base, quote) {
+  function getFreshMt5Tick(keyHash, symbol) {
+    const tick = mt5LatestTickStore.get(`${keyHash}:${symbol}`);
+    if (!tick) return null;
+    return Date.now() - tick.tsMs < MT5_TICK_FRESHNESS_MS ? tick : null;
+  }
+  function buildMt5TickCandles(keyHash, symbol, timeframe) {
+    const ring = mt5TickHistoryStore.get(`${keyHash}:${symbol}`);
+    if (!ring || ring.length === 0) return [];
+    let candles = [];
+    for (const tick of ring) {
+      candles = applyTickToCandles(candles, tick, timeframe, 240);
+    }
+    return candles;
+  }
+  function recordSwissquoteTick(tick) {
+    const ring = swissquoteTickBuffers.get(tick.symbol) ?? [];
+    ring.push(tick);
+    if (ring.length > MAX_TICKS_PER_SYMBOL) {
+      ring.splice(0, ring.length - MAX_TICKS_PER_SYMBOL);
+    }
+    swissquoteTickBuffers.set(tick.symbol, ring);
+  }
+  function readOptionalMt5Key(req) {
+    const raw = typeof req.headers["x-tallynx-api-key"] === "string" ? req.headers["x-tallynx-api-key"].trim() : typeof req.headers["x-tredyn-api-key"] === "string" ? req.headers["x-tredyn-api-key"].trim() : "";
+    return raw && isValidTredynApiKey(raw) ? raw : null;
+  }
+  async function fetchSwissquoteBbo(base, quote) {
     try {
+      const startedAt = Date.now();
       const resp = await fetch(
         `https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/${encodeURIComponent(
           base
         )}/${encodeURIComponent(quote)}`,
         {
           headers: { Accept: "application/json" },
-          signal: AbortSignal.timeout(4e3)
+          signal: AbortSignal.timeout(4e3),
+          cache: "no-store"
         }
       );
       if (!resp.ok) return null;
       const json = await resp.json();
-      const prof = json?.[0]?.spreadProfilePrices?.[0];
-      if (prof && typeof prof.bid === "number" && typeof prof.ask === "number" && prof.bid > 0 && prof.ask > 0) {
-        return {
-          price: (prof.bid + prof.ask) / 2,
-          label: `Swissquote ${base}/${quote} Spot`
+      const first = json?.[0];
+      const prof = first?.spreadProfilePrices?.[0];
+      if (prof && typeof prof.bid === "number" && typeof prof.ask === "number" && Number.isFinite(prof.bid) && Number.isFinite(prof.ask) && prof.bid > 0 && prof.ask >= prof.bid) {
+        const symbol = normalizeMarketSymbol(`${base}${quote}`);
+        const nowMs = Date.now();
+        const tsMs = typeof first?.ts === "number" && Number.isFinite(first.ts) && first.ts > 0 ? first.ts < 1e12 ? first.ts * 1e3 : first.ts : nowMs;
+        const mid = (prof.bid + prof.ask) / 2;
+        const spread = Math.max(0, prof.ask - prof.bid);
+        const tick = {
+          symbol,
+          bid: prof.bid,
+          ask: prof.ask,
+          mid,
+          spread,
+          spreadPips: calculateSpreadPips(symbol, prof.bid, prof.ask),
+          volume: 0,
+          tsMs,
+          source: "Swissquote Institutional BBO",
+          sourceKind: "SWISSQUOTE_BBO",
+          latencyMs: Math.max(0, nowMs - startedAt)
         };
+        recordSwissquoteTick(tick);
+        return tick;
       }
       return null;
     } catch {
       return null;
     }
   }
-  async function fetchLiveSpotQuote(rawSym) {
-    if (rawSym === "XAUUSD") {
-      const tv = await fetchTradingViewScanQuote("cfd", [
-        "OANDA:XAUUSD",
-        "FX:XAUUSD",
-        "TVC:GOLD"
-      ]);
-      if (tv) return tv;
-      return fetchSwissquoteSpotQuote("XAU", "USD");
+  async function fetchBinanceBookTicker() {
+    try {
+      const startedAt = Date.now();
+      const resp = await fetch("https://api.binance.com/api/v3/ticker/bookTicker?symbol=BTCUSDT", {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(3500),
+        cache: "no-store"
+      });
+      if (!resp.ok) return null;
+      const payload = asRecord(await resp.json());
+      const bid = Number(payload?.bidPrice);
+      const ask = Number(payload?.askPrice);
+      if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask < bid) return null;
+      const nowMs = Date.now();
+      return {
+        symbol: "BTCUSD",
+        bid,
+        ask,
+        mid: (bid + ask) / 2,
+        spread: Math.max(0, ask - bid),
+        spreadPips: calculateSpreadPips("BTCUSD", bid, ask),
+        volume: 0,
+        tsMs: nowMs,
+        source: "Binance Official BookTicker",
+        sourceKind: "BINANCE_WS",
+        latencyMs: Math.max(0, nowMs - startedAt)
+      };
+    } catch {
+      return null;
     }
-    if (rawSym === "US30") {
-      return fetchTradingViewScanQuote("cfd", ["OANDA:US30USD"]);
-    }
-    if (rawSym === "EURUSD") {
-      return await fetchTradingViewScanQuote("forex", ["OANDA:EURUSD"]) || await fetchSwissquoteSpotQuote("EUR", "USD");
-    }
-    if (rawSym === "GBPUSD") {
-      return await fetchTradingViewScanQuote("forex", ["OANDA:GBPUSD"]) || await fetchSwissquoteSpotQuote("GBP", "USD");
-    }
-    if (rawSym === "USDJPY") {
-      return await fetchTradingViewScanQuote("forex", ["OANDA:USDJPY"]) || await fetchSwissquoteSpotQuote("USD", "JPY");
-    }
-    if (rawSym === "BTCUSD") {
-      try {
-        const br = await fetch("https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT", {
-          signal: AbortSignal.timeout(3500)
+  }
+  async function fetchBinanceSpotKlines(timeframe) {
+    try {
+      const bInterval = timeframe === "1d" ? "1d" : timeframe === "4h" ? "4h" : timeframe === "1h" ? "1h" : timeframe === "5m" ? "5m" : "15m";
+      const br = await fetch(
+        `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${bInterval}&limit=120`,
+        { signal: AbortSignal.timeout(7e3), cache: "no-store" }
+      );
+      if (!br.ok) return [];
+      const klines = await br.json();
+      const candles = [];
+      for (const k of klines) {
+        const ts = Number(k[0]);
+        const open = Number(k[1]);
+        const high = Number(k[2]);
+        const low = Number(k[3]);
+        const close = Number(k[4]);
+        const volume = Number(k[5]);
+        if (!Number.isFinite(ts) || !Number.isFinite(close) || close <= 0) continue;
+        const dt = new Date(ts);
+        const timeLabel = timeframe === "1d" ? dt.toISOString().slice(5, 10) : `${dt.toISOString().slice(5, 10)} ${dt.toISOString().slice(11, 16)}`;
+        candles.push({
+          ts,
+          timeLabel,
+          open,
+          high,
+          low,
+          close,
+          volume: Number.isFinite(volume) ? volume : 0
         });
-        if (br.ok) {
-          const j = await br.json();
-          const px = Number(j.price);
-          if (Number.isFinite(px) && px > 0) {
-            return { price: px, label: "Binance BTCUSDT Spot" };
-          }
-        }
-      } catch {
       }
-      return fetchTradingViewScanQuote("crypto", ["BINANCE:BTCUSDT"]);
+      return candles;
+    } catch {
+      return [];
+    }
+  }
+  async function fetchTwelveDataQuote(symbol, apiKey) {
+    try {
+      const startedAt = Date.now();
+      const tdSymbol = toTwelveDataSymbol(symbol);
+      const url = new URL("https://api.twelvedata.com/quote");
+      url.search = new URLSearchParams({ symbol: tdSymbol, apikey: apiKey }).toString();
+      const resp = await fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(5e3),
+        cache: "no-store",
+        redirect: "error"
+      });
+      if (!resp.ok) return null;
+      const data = asRecord(await resp.json());
+      if (!data || data.status === "error") return null;
+      const closePx = Number(data.close ?? data.price);
+      if (!Number.isFinite(closePx) || closePx <= 0) return null;
+      const nowMs = Date.now();
+      const rawTs = Number(data.timestamp);
+      const tsMs = Number.isFinite(rawTs) && rawTs > 0 ? rawTs < 1e12 ? rawTs * 1e3 : rawTs : nowMs;
+      const vol = Number(data.volume);
+      return {
+        symbol,
+        bid: closePx,
+        ask: closePx,
+        mid: closePx,
+        spread: 0,
+        spreadPips: 0,
+        volume: Number.isFinite(vol) && vol >= 0 ? vol : 0,
+        tsMs,
+        source: "Twelve Data Official API",
+        sourceKind: "TWELVEDATA_WS",
+        latencyMs: Math.max(0, nowMs - startedAt)
+      };
+    } catch {
+      return null;
+    }
+  }
+  async function fetchTwelveDataTimeSeries(symbol, timeframe, apiKey) {
+    try {
+      const tdSymbol = toTwelveDataSymbol(symbol);
+      const interval = TWELVE_DATA_INTERVALS[timeframe] ?? "15min";
+      const url = new URL("https://api.twelvedata.com/time_series");
+      url.search = new URLSearchParams({
+        symbol: tdSymbol,
+        interval,
+        outputsize: "120",
+        apikey: apiKey
+      }).toString();
+      const resp = await fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(8e3),
+        cache: "no-store",
+        redirect: "error"
+      });
+      if (!resp.ok) return [];
+      const payload = asRecord(await resp.json());
+      if (!payload || payload.status === "error" || !Array.isArray(payload.values)) return [];
+      const parsed = [];
+      for (const item of payload.values) {
+        const row = asRecord(item);
+        if (!row || typeof row.datetime !== "string") continue;
+        const isoCandidate = row.datetime.includes("T") ? row.datetime : row.datetime.includes(" ") ? `${row.datetime.replace(" ", "T")}Z` : `${row.datetime}T00:00:00Z`;
+        const ts = Date.parse(isoCandidate);
+        const open = Number(row.open);
+        const high = Number(row.high);
+        const low = Number(row.low);
+        const close = Number(row.close);
+        const volume = Number(row.volume ?? 0);
+        if (!Number.isFinite(ts) || !Number.isFinite(open) || !Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(close) || close <= 0) {
+          continue;
+        }
+        const dt = new Date(ts);
+        const timeLabel = timeframe === "1d" ? dt.toISOString().slice(5, 10) : `${dt.toISOString().slice(5, 10)} ${dt.toISOString().slice(11, 16)}`;
+        parsed.push({
+          ts,
+          timeLabel,
+          open,
+          high,
+          low,
+          close,
+          volume: Number.isFinite(volume) && volume >= 0 ? volume : 0
+        });
+      }
+      parsed.sort((a, b) => a.ts - b.ts);
+      return parsed;
+    } catch {
+      return [];
+    }
+  }
+  async function fetchLiveSpotQuote(rawSym) {
+    const sym = normalizeMarketSymbol(rawSym);
+    if (sym === "BTCUSD") {
+      const tick = await fetchBinanceBookTicker();
+      return tick ? { price: tick.mid, label: tick.source } : null;
+    }
+    const pair = SWISSQUOTE_PAIRS[sym];
+    if (pair) {
+      const tick = await fetchSwissquoteBbo(pair[0], pair[1]);
+      return tick ? { price: tick.mid, label: tick.source } : null;
     }
     return null;
   }
-  const TIMEFRAME_TO_YAHOO = {
-    "5m": { interval: "5m", range: "2d" },
-    "15m": { interval: "15m", range: "5d" },
-    "1h": { interval: "60m", range: "1mo" },
-    "4h": { interval: "60m", range: "3mo" },
-    "1d": { interval: "1d", range: "6mo" }
-  };
-  function aggregateCandles4H(hourly) {
-    const out = [];
-    for (let i = 0; i < hourly.length; i += 4) {
-      const chunk = hourly.slice(i, i + 4);
-      if (chunk.length === 0) continue;
-      out.push({
-        ts: chunk[0].ts,
-        timeLabel: chunk[chunk.length - 1].timeLabel,
-        open: chunk[0].open,
-        high: Math.max(...chunk.map((c) => c.high)),
-        low: Math.min(...chunk.map((c) => c.low)),
-        close: chunk[chunk.length - 1].close,
-        volume: chunk.reduce((acc, c) => acc + (c.volume || 0), 0)
-      });
-    }
-    return out;
-  }
   const liveChartCache = new LiveChartResponseCache();
+  app2.get("/api/market/real-tick", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    const symbol = normalizeMarketSymbol(String(req.query.symbol || "XAUUSD"));
+    if (!symbol) {
+      res.status(400).json({ ok: false, strictRealTick: true, error: "Missing or invalid symbol." });
+      return;
+    }
+    const mt5ApiKey = readOptionalMt5Key(req);
+    const twelveDataKey = buildTwelveDataRequestHeaders(req.get(AI_HEADERS.twelveData))[AI_HEADERS.twelveData];
+    if (mt5ApiKey) {
+      const mt5Tick = getFreshMt5Tick(hashTredynApiKey(mt5ApiKey), symbol);
+      if (mt5Tick) {
+        res.json({ ok: true, strictRealTick: true, tick: mt5Tick });
+        return;
+      }
+    }
+    if (symbol === "BTCUSD") {
+      const binanceTick = await fetchBinanceBookTicker();
+      if (binanceTick) {
+        res.json({ ok: true, strictRealTick: true, tick: binanceTick });
+        return;
+      }
+    }
+    if (twelveDataKey) {
+      const tdTick = await fetchTwelveDataQuote(symbol, twelveDataKey);
+      if (tdTick) {
+        res.json({ ok: true, strictRealTick: true, tick: tdTick });
+        return;
+      }
+    }
+    const pair = SWISSQUOTE_PAIRS[symbol];
+    if (pair) {
+      const sqTick = await fetchSwissquoteBbo(pair[0], pair[1]);
+      if (sqTick) {
+        res.json({ ok: true, strictRealTick: true, tick: sqTick });
+        return;
+      }
+    }
+    res.status(422).json({
+      ok: false,
+      code: "REAL_TICK_FEED_REQUIRED",
+      strictRealTick: true,
+      symbol,
+      error: `Strict Real-Tick Mode: Connect MT5 Live Bridge or a Twelve Data BYOK key to stream official ticks for ${symbol}.`
+    });
+  });
   app2.get("/api/market/live-chart", async (req, res) => {
     try {
-      const rawSym = String(req.query.symbol || "XAUUSD").trim().toUpperCase();
+      const rawSym = normalizeMarketSymbol(String(req.query.symbol || "XAUUSD")) || "XAUUSD";
       const rawTf = String(req.query.timeframe || "15m").trim().toLowerCase();
       const forceRefresh = req.query.refresh === "1" || req.query.nocache === "1";
-      const tf = TIMEFRAME_TO_YAHOO[rawTf] ? rawTf : "15m";
-      const tickers = SYMBOL_TO_YAHOO[rawSym] || [rawSym];
-      const yCfg = TIMEFRAME_TO_YAHOO[tf];
+      const tf = SUPPORTED_CHART_TIMEFRAMES.has(rawTf) ? rawTf : "15m";
+      const twelveDataKey = buildTwelveDataRequestHeaders(req.get(AI_HEADERS.twelveData))[AI_HEADERS.twelveData];
+      const mt5ApiKey = readOptionalMt5Key(req);
+      const hasPrivateHeaders = Boolean(twelveDataKey || mt5ApiKey);
+      const loadStrictChart = async () => {
+        if (rawSym === "BTCUSD") {
+          const [klines, ticker] = await Promise.all([
+            fetchBinanceSpotKlines(tf),
+            fetchBinanceBookTicker()
+          ]);
+          if (klines.length >= 5) {
+            const merged = ticker ? applyTickToCandles(klines, ticker, tf, 160) : klines;
+            return computeLiveChartTelemetryFromCandles(rawSym, tf, merged, "Binance Official Spot (BTCUSDT)");
+          }
+        }
+        if (twelveDataKey) {
+          const [tdCandles, mt5Tick, sqTick] = await Promise.all([
+            fetchTwelveDataTimeSeries(rawSym, tf, twelveDataKey),
+            Promise.resolve(mt5ApiKey ? getFreshMt5Tick(hashTredynApiKey(mt5ApiKey), rawSym) : null),
+            SWISSQUOTE_PAIRS[rawSym] ? fetchSwissquoteBbo(SWISSQUOTE_PAIRS[rawSym][0], SWISSQUOTE_PAIRS[rawSym][1]) : Promise.resolve(null)
+          ]);
+          if (tdCandles.length >= 5) {
+            const liveTick = mt5Tick ?? sqTick;
+            const merged = liveTick ? applyTickToCandles(tdCandles, liveTick, tf, 160) : tdCandles;
+            const sourceLabel = mt5Tick ? "Twelve Data Official (BYOK) + MT5 Broker Tick" : "Twelve Data Official API (BYOK)";
+            return computeLiveChartTelemetryFromCandles(rawSym, tf, merged, sourceLabel);
+          }
+        }
+        if (mt5ApiKey) {
+          const mt5Candles = buildMt5TickCandles(hashTredynApiKey(mt5ApiKey), rawSym, tf);
+          if (mt5Candles.length >= 5) {
+            return computeLiveChartTelemetryFromCandles(rawSym, tf, mt5Candles, "MT5 Broker Real-Tick Feed");
+          }
+        }
+        const latestRealTick = (mt5ApiKey ? getFreshMt5Tick(hashTredynApiKey(mt5ApiKey), rawSym) : null) ?? (SWISSQUOTE_PAIRS[rawSym] ? await fetchSwissquoteBbo(SWISSQUOTE_PAIRS[rawSym][0], SWISSQUOTE_PAIRS[rawSym][1]) : null);
+        throw Object.assign(
+          new Error(
+            `Strict Real-Tick Mode: Yahoo Finance & scraping proxies are disabled. Connect a Twelve Data BYOK key or MT5 Live Bridge for full ${rawSym} (${tf}) OHLCV history.`
+          ),
+          {
+            httpStatus: 422,
+            code: "REAL_TICK_FEED_REQUIRED",
+            strictRealTick: true,
+            realTickAvailable: Boolean(latestRealTick),
+            realTick: latestRealTick
+          }
+        );
+      };
+      if (hasPrivateHeaders) {
+        const telemetry = await loadStrictChart();
+        res.setHeader("Cache-Control", "private, no-store, max-age=0");
+        res.setHeader("X-Tredyn-Chart-Cache", "BYPASS_PRIVATE");
+        res.json({ ok: true, strictRealTick: true, telemetry, cacheStatus: "MISS" });
+        return;
+      }
       const cacheKey = `${rawSym}:${tf}`;
-      const lookup = await liveChartCache.getOrFetch(
-        cacheKey,
-        async () => {
-          const spotPromise = fetchLiveSpotQuote(rawSym);
-          let fetchedCandles = [];
-          let usedSource = "";
-          let usedFuturesProxy = false;
-          if (rawSym === "BTCUSD") {
-            try {
-              const bInterval = tf === "1d" ? "1d" : tf === "4h" ? "4h" : tf === "1h" ? "1h" : tf === "5m" ? "5m" : "15m";
-              const br = await fetch(
-                `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${bInterval}&limit=80`,
-                { signal: AbortSignal.timeout(7e3) }
-              );
-              if (br.ok) {
-                const klines = await br.json();
-                fetchedCandles = klines.map((k) => {
-                  const dt = new Date(Number(k[0]));
-                  return {
-                    ts: Number(k[0]),
-                    timeLabel: `${dt.toISOString().slice(5, 10)} ${dt.toISOString().slice(11, 16)}`,
-                    open: Number(k[1]),
-                    high: Number(k[2]),
-                    low: Number(k[3]),
-                    close: Number(k[4]),
-                    volume: Number(k[5])
-                  };
-                });
-                usedSource = "Binance Spot (BTCUSDT)";
-              }
-            } catch {
-            }
-          }
-          if (fetchedCandles.length < 10) {
-            for (const ticker of tickers) {
-              try {
-                const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
-                  ticker
-                )}?interval=${encodeURIComponent(yCfg.interval)}&range=${encodeURIComponent(yCfg.range)}`;
-                const r = await fetch(url, {
-                  headers: {
-                    Accept: "application/json",
-                    "User-Agent": "Mozilla/5.0 (TallyNXDesk/3.2)"
-                  },
-                  signal: AbortSignal.timeout(8e3)
-                });
-                if (!r.ok) continue;
-                const json = await r.json();
-                const result = json.chart?.result?.[0];
-                const timestamps = result?.timestamp || [];
-                const q = result?.indicators?.quote?.[0];
-                if (!q || timestamps.length === 0) continue;
-                const parsed = [];
-                for (let i = 0; i < timestamps.length; i++) {
-                  const o = q.open?.[i];
-                  const h = q.high?.[i];
-                  const l = q.low?.[i];
-                  const c = q.close?.[i];
-                  if (typeof o === "number" && typeof h === "number" && typeof l === "number" && typeof c === "number" && Number.isFinite(c) && c > 0) {
-                    const dt = new Date(timestamps[i] * 1e3);
-                    const label = tf === "1d" ? dt.toISOString().slice(5, 10) : `${dt.toISOString().slice(5, 10)} ${dt.toISOString().slice(11, 16)}`;
-                    parsed.push({
-                      ts: timestamps[i] * 1e3,
-                      timeLabel: label,
-                      open: o,
-                      high: h,
-                      low: l,
-                      close: c,
-                      volume: Number(q.volume?.[i] || 0)
-                    });
-                  }
-                }
-                if (parsed.length >= 10) {
-                  fetchedCandles = tf === "4h" ? aggregateCandles4H(parsed) : parsed;
-                  usedFuturesProxy = ticker === "GC=F" || ticker === "YM=F" || ticker === "NQ=F";
-                  usedSource = `Yahoo Finance (${ticker})`;
-                  break;
-                }
-              } catch {
-              }
-            }
-          }
-          const liveSpotQuote = await spotPromise;
-          if (fetchedCandles.length < 5) {
-            throw Object.assign(new Error(`\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E14\u0E36\u0E07\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E23\u0E32\u0E1F\u0E2A\u0E14\u0E02\u0E2D\u0E07 ${rawSym} (${tf}) \u0E44\u0E14\u0E49\u0E43\u0E19\u0E02\u0E13\u0E30\u0E19\u0E35\u0E49`), {
-              httpStatus: 502
-            });
-          }
-          const calibratedCandles = liveSpotQuote ? calibrateCandlesToLiveSpot(fetchedCandles, liveSpotQuote.price, tf, usedFuturesProxy) : fetchedCandles;
-          const finalSource = liveSpotQuote ? `${liveSpotQuote.label}${usedFuturesProxy ? " (Spot-Calibrated)" : ""}` : usedSource;
-          return computeLiveChartTelemetryFromCandles(rawSym, tf, calibratedCandles, finalSource);
-        },
-        { forceRefresh }
-      );
+      const lookup = await liveChartCache.getOrFetch(cacheKey, loadStrictChart, { forceRefresh });
       res.setHeader(
         "Cache-Control",
         forceRefresh ? "no-store, max-age=0" : "public, max-age=2, s-maxage=3, stale-while-revalidate=5"
       );
       res.setHeader("X-Tredyn-Chart-Cache", lookup.cacheStatus);
-      res.json({ ok: true, telemetry: lookup.telemetry, cacheStatus: lookup.cacheStatus });
+      res.json({ ok: true, strictRealTick: true, telemetry: lookup.telemetry, cacheStatus: lookup.cacheStatus });
     } catch (err) {
-      const status = typeof err === "object" && err !== null && "httpStatus" in err ? Number(err.httpStatus) || 500 : 500;
+      const errRecord = asRecord(err);
+      const status = typeof errRecord?.httpStatus === "number" ? errRecord.httpStatus : 500;
+      const code = typeof errRecord?.code === "string" ? errRecord.code : void 0;
+      const strictRealTick = errRecord?.strictRealTick === true;
+      const realTickAvailable = errRecord?.realTickAvailable === true;
+      const realTick = errRecord?.realTick ?? void 0;
+      res.setHeader("Cache-Control", "private, no-store, max-age=0");
       res.status(status).json({
         ok: false,
+        ...code ? { code } : {},
+        ...strictRealTick ? { strictRealTick: true, realTickAvailable } : {},
+        ...realTick ? { realTick } : {},
         error: err instanceof Error ? err.message : "Live chart fetch failed"
       });
     }
@@ -7880,6 +8213,17 @@ Trader question: ${question}`,
         skippedCount
       };
       saveLiveBridgeFeed(headerKey, entry);
+      const rawTickItems = [];
+      if (body.tick && typeof body.tick === "object") rawTickItems.push(body.tick);
+      if (Array.isArray(body.ticks)) rawTickItems.push(...body.ticks.slice(0, 100));
+      let receivedTicks = 0;
+      for (const rawTick of rawTickItems) {
+        const normalized = normalizeMt5LiveTick(rawTick, entry.meta.broker);
+        if (normalized) {
+          recordMt5Tick(keyHash, normalized);
+          receivedTicks++;
+        }
+      }
       const ownerUid = bridgeKeyOwners.get(keyHash) ?? null;
       telemetryBus.emit("bridge_push", {
         keyHash,
@@ -7894,6 +8238,7 @@ Trader question: ${question}`,
           balance: liveState.balance,
           equity: liveState.equity,
           floatingPnl: liveState.floatingPnl,
+          receivedTicks,
           syncedAt
         }
       });
@@ -7934,6 +8279,7 @@ Trader question: ${question}`,
         syncedAt,
         receivedPositions: positions.length,
         openPositionsCount: liveState.openPositions.length,
+        receivedTicks,
         skippedCount
       });
     } catch (err) {
