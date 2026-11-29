@@ -1,12 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Eye, EyeOff, Send, ShieldAlert, Trash2, TriangleAlert } from 'lucide-react';
+import {
+  Activity,
+  Bell,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Radio,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Terminal,
+  Trash2,
+  TriangleAlert,
+} from 'lucide-react';
 import { deskText, type DeskLanguage } from '../utils/deskI18n';
-import type { DeskAlertsController } from '../hooks/useDeskAlerts';
+import type { DeskAlertsController, GodtierCardKind } from '../hooks/useDeskAlerts';
 import {
   getTelegramAlertPillState,
   isValidTelegramBotToken,
   isValidTelegramChatId,
 } from '../utils/telegramAlerts';
+import { renderAsciiRiskGauge, renderAsciiSparkline } from '../utils/telegramGodtier';
 
 interface TelegramAlertsCardProps {
   lang: DeskLanguage;
@@ -15,12 +30,12 @@ interface TelegramAlertsCardProps {
 
 export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, alerts }) => {
   const t = (en: string, th: string) => deskText(lang, en, th);
-  const { config, browserPermission, deliveryLog } = alerts;
+  const { config, snapshot, browserPermission, deliveryLog } = alerts;
 
   const [botTokenDraft, setBotTokenDraft] = useState(config.botToken ?? '');
   const [chatIdDraft, setChatIdDraft] = useState(config.chatId ?? '');
   const [showToken, setShowToken] = useState(false);
-  const [testingTelegram, setTestingTelegram] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; message: string } | null>(null);
 
   useEffect(() => {
@@ -33,6 +48,7 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
   const tokenValid = !trimmedToken || isValidTelegramBotToken(trimmedToken);
   const chatIdValid = !trimmedChatId || isValidTelegramChatId(trimmedChatId);
   const canSaveCreds = isValidTelegramBotToken(trimmedToken) && isValidTelegramChatId(trimmedChatId);
+  const hasValidTokenOnly = isValidTelegramBotToken(trimmedToken);
 
   const telegramPill = getTelegramAlertPillState(config);
   const browserPillState =
@@ -53,6 +69,19 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
           : browserPermission === 'granted'
             ? t('Browser allowed · paused', 'อนุญาตแล้ว · พักชั่วคราว')
             : t('Browser alerts off', 'แจ้งเตือนเบราว์เซอร์ปิดอยู่');
+
+  const activeSnap =
+    snapshot.accounts.find((a) => a.portId === snapshot.activePortId) ?? snapshot.accounts[0];
+  const previewUsedRatio = activeSnap
+    ? Math.min(100, (activeSnap.dailyDdPct / Math.max(0.1, activeSnap.dailyDdLimitPct)) * 100)
+    : 0;
+  const previewGauge = renderAsciiRiskGauge(previewUsedRatio);
+  const previewSpark = renderAsciiSparkline(
+    activeSnap?.sparklineValues ?? [
+      activeSnap?.balanceUsd ?? 100_000,
+      activeSnap?.equityUsd ?? 100_000,
+    ],
+  );
 
   const handleSaveCredentials = () => {
     setFeedback(null);
@@ -79,8 +108,8 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
         ? {
             tone: 'ok',
             message: t(
-              'Saved locally in this browser. Click "Test & Verify" to confirm delivery.',
-              'บันทึกไว้ในเบราว์เซอร์เครื่องนี้แล้ว กด "ทดสอบและยืนยัน" เพื่อเช็กการส่งจริง',
+              'Saved locally in this browser. Click "Test & Verify" to confirm God-Tier HUD delivery.',
+              'บันทึกไว้ในเบราว์เซอร์เครื่องนี้แล้ว กด "ทดสอบและยืนยัน" เพื่อเช็กการส่งการ์ด God-Tier จริง',
             ),
           }
         : {
@@ -95,23 +124,20 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
     if (!canSaveCreds) {
       setFeedback({
         tone: 'error',
-        message: t(
-          'Enter a valid Bot Token and Chat ID before testing.',
-          'กรุณากรอก Bot Token และ Chat ID ที่ถูกต้องก่อนทดสอบ',
-        ),
+        message: t('Enter a valid Bot Token and Chat ID before testing.', 'กรุณากรอก Bot Token และ Chat ID ที่ถูกต้องก่อนทดสอบ'),
       });
       return;
     }
-    setTestingTelegram(true);
+    setBusyAction('test');
     const result = await alerts.sendTestTelegram({ botToken: trimmedToken, chatId: trimmedChatId });
-    setTestingTelegram(false);
+    setBusyAction(null);
     setFeedback(
       result.ok
         ? {
             tone: 'ok',
             message: t(
-              'Test alert delivered to Telegram! Live Telegram alerts are now active.',
-              'ส่งข้อความทดสอบเข้า Telegram สำเร็จแล้ว! เปิดใช้งานการแจ้งเตือนสดเรียบร้อย',
+              'God-Tier Telegram verification card delivered with inline command keyboard!',
+              'ส่งการ์ดยืนยัน God-Tier พร้อมปุ่มคำสั่งเข้า Telegram สำเร็จแล้ว!',
             ),
           }
         : {
@@ -121,13 +147,89 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
     );
   };
 
+  const handleSendGodtier = async (kind: GodtierCardKind) => {
+    setFeedback(null);
+    if (!canSaveCreds) {
+      setFeedback({
+        tone: 'error',
+        message: t('Save a valid Bot Token and Chat ID first.', 'กรุณากรอก Bot Token และ Chat ID ที่ถูกต้องก่อน'),
+      });
+      return;
+    }
+    setBusyAction(`card:${kind}`);
+    const result = await alerts.sendGodtierCard(kind, { botToken: trimmedToken, chatId: trimmedChatId });
+    setBusyAction(null);
+    setFeedback(
+      result.ok
+        ? {
+            tone: 'ok',
+            message: t('God-Tier report delivered to your Telegram chat.', 'ส่งรายงาน God-Tier เข้า Telegram เรียบร้อยแล้ว'),
+          }
+        : { tone: 'error', message: result.error || t('Delivery failed.', 'ส่งไม่สำเร็จ') },
+    );
+  };
+
+  const handleSetupCommands = async () => {
+    setFeedback(null);
+    if (!hasValidTokenOnly) return;
+    setBusyAction('setup-commands');
+    const res = await alerts.setupBotCommands({ botToken: trimmedToken, chatId: trimmedChatId || undefined });
+    setBusyAction(null);
+    setFeedback(
+      res.ok
+        ? {
+            tone: 'ok',
+            message: t(
+              `Registered ${res.count ?? 8} slash commands (/status, /briefing, /dd, /quickrisk, /news, /rules, /cooldown, /help) & Web Terminal menu button.`,
+              `ลงทะเบียนเมนูคำสั่ง ${res.count ?? 8} รายการ (/status, /briefing, /dd, /quickrisk, /news, /rules, /cooldown, /help) และปุ่มเปิด Desk เรียบร้อย`,
+            ),
+          }
+        : { tone: 'error', message: res.error || t('Failed to register bot commands.', 'ลงทะเบียนเมนูคำสั่งไม่สำเร็จ') },
+    );
+  };
+
+  const handleRegisterWebhook = async () => {
+    setFeedback(null);
+    if (!hasValidTokenOnly) return;
+    setBusyAction('webhook');
+    const res = await alerts.registerWebhook({ botToken: trimmedToken });
+    setBusyAction(null);
+    setFeedback(
+      res.ok
+        ? {
+            tone: 'ok',
+            message: t(
+              `2-Way Interactive Webhook registered (${res.webhookUrl}). You can now type /status, /briefing, /quickrisk, or ask Risk AI inside Telegram!`,
+              `เชื่อม Webhook โต้ตอบ 2 ทางแล้ว (${res.webhookUrl}) ตอนนี้พิมพ์ /status, /briefing, /quickrisk หรือถาม AI ใน Telegram ได้เลย!`,
+            ),
+          }
+        : { tone: 'error', message: res.error || t('Webhook registration failed.', 'เชื่อม Webhook ไม่สำเร็จ') },
+    );
+  };
+
+  const handleSyncSnapshot = async () => {
+    setFeedback(null);
+    if (!canSaveCreds) return;
+    setBusyAction('sync');
+    const res = await alerts.syncSnapshotNow({ botToken: trimmedToken, chatId: trimmedChatId });
+    setBusyAction(null);
+    setFeedback(
+      res.ok
+        ? {
+            tone: 'ok',
+            message: t(
+              `Synced ${snapshot.accounts.length} account snapshot(s) for /status, /dd, and /briefing.`,
+              `ซิงก์ข้อมูล ${snapshot.accounts.length} พอร์ตสำหรับคำสั่ง /status, /dd และ /briefing เรียบร้อยแล้ว`,
+            ),
+          }
+        : { tone: 'error', message: res.error || t('Snapshot sync failed.', 'ซิงก์ข้อมูลไม่สำเร็จ') },
+    );
+  };
+
   const handleToggleBrowser = async () => {
     setFeedback(null);
     if (browserPermission === 'unsupported') {
-      setFeedback({
-        tone: 'error',
-        message: t('This browser does not support Web Notifications.', 'เบราว์เซอร์นี้ไม่รองรับการแจ้งเตือน'),
-      });
+      setFeedback({ tone: 'error', message: t('This browser does not support Web Notifications.', 'เบราว์เซอร์นี้ไม่รองรับการแจ้งเตือน') });
       return;
     }
     if (browserPermission === 'denied') {
@@ -144,14 +246,8 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
       const next = await alerts.requestBrowserPermission();
       setFeedback(
         next === 'granted'
-          ? {
-              tone: 'ok',
-              message: t('Browser notifications enabled.', 'เปิดใช้งานการแจ้งเตือนผ่านเบราว์เซอร์แล้ว'),
-            }
-          : {
-              tone: 'error',
-              message: t('Browser notification permission was not granted.', 'ไม่ได้รับอนุญาตให้แจ้งเตือนบนเบราว์เซอร์'),
-            },
+          ? { tone: 'ok', message: t('Browser notifications enabled.', 'เปิดใช้งานการแจ้งเตือนผ่านเบราว์เซอร์แล้ว') }
+          : { tone: 'error', message: t('Browser notification permission was not granted.', 'ไม่ได้รับอนุญาตให้แจ้งเตือนบนเบราว์เซอร์') },
       );
       return;
     }
@@ -169,12 +265,12 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
 
   return (
     <div className="tg-alerts-stack">
-      {/* Channel 1: BYOK Telegram Bot */}
+      {/* Channel 1: God-Tier BYOK Telegram Bot */}
       <div className="card tg-alerts-card">
         <div className="card-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
           <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', minWidth: 0 }}>
             <Send size={16} aria-hidden="true" />
-            <h2 className="card-title">{t('BYOK Telegram Bot Alerts', 'การแจ้งเตือนผ่าน Telegram Bot (BYOK)')}</h2>
+            <h2 className="card-title">{t('God-Tier Telegram Risk Bot (BYOK)', 'บอทแจ้งเตือน & โต้ตอบ Telegram ระดับ God-Tier (BYOK)')}</h2>
             <span className="desk-conn-pill" data-state={telegramPill.state}>
               <span className="desk-conn-dot" data-state={telegramPill.state} aria-hidden="true" />
               {t(telegramPill.labelEn, telegramPill.labelTh)}
@@ -194,22 +290,22 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
 
         <p className="tg-alerts-sub">
           {t(
-            'Bring your own Telegram bot from @BotFather. Available on all tiers (Free & Pro). Your Bot Token & Chat ID stay in this browser; the server only relays alerts to api.telegram.org and never stores credentials.',
-            'ใช้บอท Telegram ของคุณเองจาก @BotFather (เปิดให้ใช้ฟรีทุกแพ็กเกจ) Bot Token และ Chat ID เก็บไว้เฉพาะในเบราว์เซอร์เครื่องนี้ เซิร์ฟเวอร์เป็นเพียงตัวส่งต่อหา api.telegram.org โดยไม่บันทึกคีย์',
+            'Institutional ASCII Risk Gauges, Unicode Equity Sparklines, Morning Briefings, inline command keyboards, and 2-way EN/TH Risk AI — available on all tiers (Free & Pro). Strictly non-custodial (zero trade execution).',
+            'ครบเครื่องทั้ง ASCII Risk Gauge, Unicode Sparkline, สรุปเช้า Morning Briefing, ปุ่มคำสั่ง Inline และถาม AI Risk Brain 2 ภาษา (EN/TH) เปิดให้ใช้ฟรีทุกแพ็กเกจ (Non-Custodial 100% ไม่ส่งคำสั่งเทรด)',
           )}
         </p>
 
         <ol className="tg-setup-steps">
           <li>
             {t(
-              'Open @BotFather in Telegram, run /newbot, and copy the Bot Token.',
+              'Open @BotFather in Telegram, run /newbot, and copy your Bot Token.',
               'เปิด @BotFather ใน Telegram พิมพ์ /newbot แล้วคัดลอก Bot Token',
             )}
           </li>
           <li>
             {t(
-              'Open your new bot and press Start (/start), then get your numeric Chat ID (e.g. via @userinfobot or a group ID starting with -100).',
-              'กดเปิดแชตบอทของคุณแล้วกด Start (/start) จากนั้นหา Chat ID ตัวเลขของคุณ (เช่น จาก @userinfobot หรือรหัสกลุ่มที่ขึ้นต้นด้วย -100)',
+              'Open your new bot and press Start (/start), then enter your numeric Chat ID (via @userinfobot or group -100...).',
+              'เปิดแชตบอทของคุณแล้วกด Start (/start) จากนั้นกรอก Chat ID ตัวเลข (ดูจาก @userinfobot หรือกลุ่มที่ขึ้นต้นด้วย -100...)',
             )}
           </li>
         </ol>
@@ -265,11 +361,11 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
         </div>
 
         <div className="tg-actions-row">
-          <button type="button" className="btn sm primary" disabled={!canSaveCreds || testingTelegram} onClick={() => void handleTestTelegram()}>
+          <button type="button" className="btn sm primary" disabled={!canSaveCreds || busyAction !== null} onClick={() => void handleTestTelegram()}>
             <Send size={14} aria-hidden="true" />
-            {testingTelegram ? t('Sending test...', 'กำลังทดสอบส่ง...') : t('Test & Verify Telegram', 'ทดสอบและยืนยัน Telegram')}
+            {busyAction === 'test' ? t('Sending test...', 'กำลังทดสอบส่ง...') : t('Test & Verify Telegram', 'ทดสอบและยืนยัน Telegram')}
           </button>
-          <button type="button" className="btn sm" disabled={!canSaveCreds} onClick={handleSaveCredentials}>
+          <button type="button" className="btn sm" disabled={!canSaveCreds || busyAction !== null} onClick={handleSaveCredentials}>
             {t('Save locally', 'บันทึกไว้ในเครื่อง')}
           </button>
           {(config.botToken || config.chatId) && (
@@ -299,6 +395,69 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
         )}
       </div>
 
+      {/* God-Tier Command Center & 2-Way Interactive Setup */}
+      <div className="card tg-alerts-card">
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Sparkles size={16} aria-hidden="true" />
+            <h2 className="card-title">{t('God-Tier HUD & 2-Way Command Center', 'ศูนย์สั่งการ God-Tier HUD และบอทโต้ตอบ 2 ทาง')}</h2>
+          </div>
+        </div>
+
+        <div className="tg-hud-preview mono">
+          <div>
+            <strong>{activeSnap?.accountName || 'TallyNX Desk'}</strong> · {t('Daily Risk Gauge:', 'เกจความเสี่ยงรายวัน:')}{' '}
+            <code>{previewGauge}</code> · {t('Trend:', 'แนวโน้ม:')} <code>{previewSpark}</code>
+          </div>
+        </div>
+
+        <div className="tg-actions-row">
+          <button type="button" className="btn sm" disabled={!canSaveCreds || busyAction !== null} onClick={() => void handleSendGodtier('status')}>
+            <Activity size={14} aria-hidden="true" /> {t('Send Live HUD', 'ส่ง Live HUD')}
+          </button>
+          <button type="button" className="btn sm" disabled={!canSaveCreds || busyAction !== null} onClick={() => void handleSendGodtier('briefing')}>
+            {t('Send Morning Briefing', 'ส่ง Morning Briefing')}
+          </button>
+          <button type="button" className="btn sm" disabled={!canSaveCreds || busyAction !== null} onClick={() => void handleSendGodtier('dd')}>
+            {t('Send DD Headroom', 'ส่ง DD Headroom')}
+          </button>
+          <button type="button" className="btn sm" disabled={!canSaveCreds || busyAction !== null} onClick={() => void handleSendGodtier('news')}>
+            {t('Send Macro News', 'ส่งข่าวแดงวันนี้')}
+          </button>
+          <button type="button" className="btn sm" disabled={!canSaveCreds || busyAction !== null} onClick={() => void handleSendGodtier('quickrisk')}>
+            {t('Send QuickRisk Math', 'ส่งสูตรคำนวณลอต')}
+          </button>
+        </div>
+
+        <div className="tg-actions-row" style={{ paddingTop: '6px', borderTop: '1px solid var(--border-color)' }}>
+          <button type="button" className="btn sm" disabled={!hasValidTokenOnly || busyAction !== null} onClick={() => void handleSetupCommands()}>
+            <Terminal size={14} aria-hidden="true" />{' '}
+            {busyAction === 'setup-commands' ? t('Registering menu...', 'กำลังตั้งค่าเมนู...') : t('Register / Menu & Desk Button', 'ตั้งเมนูคำสั่ง / และปุ่ม Desk')}
+          </button>
+          <button type="button" className="btn sm" disabled={!hasValidTokenOnly || busyAction !== null} onClick={() => void handleRegisterWebhook()}>
+            <Radio size={14} aria-hidden="true" />{' '}
+            {busyAction === 'webhook' ? t('Registering webhook...', 'กำลังเชื่อม Webhook...') : t('Register 2-Way Webhook', 'เชื่อม Webhook โต้ตอบ 2 ทาง')}
+          </button>
+          <button type="button" className="btn sm" disabled={!canSaveCreds || busyAction !== null} onClick={() => void handleSyncSnapshot()}>
+            <RefreshCw size={14} aria-hidden="true" />{' '}
+            {busyAction === 'sync' ? t('Syncing...', 'กำลังซิงก์...') : t('Sync Portfolio HUD', 'ซิงก์ข้อมูลพอร์ต')}
+          </button>
+        </div>
+
+        <div className="tg-commands-cheatsheet">
+          <span>
+            <code>/status</code> · <code>/briefing</code> · <code>/dd</code> · <code>/quickrisk 100000 200</code> ·{' '}
+            <code>/news</code> · <code>/rules ftmo</code> · <code>/cooldown 15</code> · <code>/help</code>
+          </span>
+          <span className="tg-privacy-note">
+            {t(
+              'Also supports Thai & English natural language ("เช็กพอร์ต", "เหลือ drawdown เท่าไหร่", "ข่าววันนี้") + AI Risk Brain Q&A.',
+              'รองรับพิมพ์ภาษาไทย/อังกฤษ ("เช็กพอร์ต", "เหลือ drawdown เท่าไหร่", "ข่าววันนี้") พร้อม AI Risk Brain ตอบคำถามความเสี่ยง',
+            )}
+          </span>
+        </div>
+      </div>
+
       {/* Channel 2: Browser Notifications */}
       <div className="card tg-alerts-card">
         <div className="card-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
@@ -323,12 +482,7 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
                   ? t('Pause Browser Alerts', 'พักแจ้งเตือนเบราว์เซอร์')
                   : t('Resume Browser Alerts', 'เปิดรับแจ้งเตือนต่อ')}
             </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={browserPermission !== 'granted'}
-              onClick={handleTestBrowser}
-            >
+            <button type="button" className="btn sm" disabled={browserPermission !== 'granted'} onClick={handleTestBrowser}>
               {t('Test Browser Alert', 'ทดสอบแจ้งเตือน')}
             </button>
           </div>

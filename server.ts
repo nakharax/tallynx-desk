@@ -3067,7 +3067,32 @@ ${safeChart ? `\n=== Live Chart Context ===\n${safeChart}` : ''}${SAFE_HARBOR_RE
   app.use('/api', createRiskSuperviseRouter({ resolveDeskAiAccess, checkDistributedRateLimit }));
   app.use('/api', createComexBridgeRouter({ fetchLiveSpotQuote }));
   app.use('/api', createSiteTrafficRouter({ defaultSite: 'desk' }));
-  app.use('/api', createTelegramAlertsRouter({ checkDistributedRateLimit }));
+  app.use('/api', createTelegramAlertsRouter({
+    checkDistributedRateLimit,
+    askRiskAi: async ({ question, lang, snapshot }) => {
+      const apiKey = getPlatformGeminiKey();
+      if (!apiKey) return null;
+      const ai = createGoogleAiClient(apiKey);
+      const activeAcc = snapshot?.accounts.find((a) => a.portId === snapshot.activePortId) ?? snapshot?.accounts[0];
+      const ctx = activeAcc
+        ? `Active account: ${activeAcc.accountName} | Daily DD: ${activeAcc.dailyDdPct.toFixed(2)}% / ${activeAcc.dailyDdLimitPct}% | Overall DD: ${activeAcc.overallDdPct.toFixed(2)}% / ${activeAcc.overallDdLimitPct}% | Feed: ${activeAcc.provider}`
+        : 'No portfolio snapshot synced.';
+      const systemInstruction =
+        lang === 'th'
+          ? 'คุณคือ TallyNX AI Risk Brain ผู้ช่วยด้านวินัยความเสี่ยงและกฎกองทุน Prop Firm แบบ Non-Custodial ตอบกระชับ ชัดเจน เป็นภาษาไทย ห้ามให้สัญญาณซื้อ/ขาย จุดเข้าออก หรือรับรองผลตอบแทนเด็ดขาด'
+          : 'You are TallyNX AI Risk Brain, a concise non-custodial prop-firm risk discipline assistant. Never give buy/sell trade signals, entry/exit targets, or profit guarantees.';
+      const resp = await ai.models.generateContent({
+        model: GEMINI_FLASH_LITE_31,
+        contents: `${ctx}\n\nTrader question: ${question}`,
+        config: {
+          systemInstruction,
+          maxOutputTokens: 450,
+          temperature: 0.3,
+        },
+      });
+      return resp.text?.trim() || null;
+    },
+  }));
 
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ ok: false, error: 'API route not found' });

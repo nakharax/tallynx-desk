@@ -4535,7 +4535,827 @@ function isValidTelegramChatId(value) {
   return /^-?\d{5,20}$/.test(trimmed) || /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(trimmed);
 }
 
+// src/utils/telegramGodtier.ts
+import Decimal4 from "decimal.js";
+
+// src/utils/newsGuard.ts
+var MINUTE_MS = 6e4;
+var BANGKOK_OFFSET_MS = 7 * 60 * MINUTE_MS;
+var APPROACHING_MINUTES = 30;
+var TWO_MINUTE_FIRMS = /* @__PURE__ */ new Set(["ftmo", "alphacapital"]);
+var NON_FARM_PAYROLLS = { name: "Non-Farm Payrolls (NFP)", nameTh: "\u0E01\u0E32\u0E23\u0E08\u0E49\u0E32\u0E07\u0E07\u0E32\u0E19\u0E19\u0E2D\u0E01\u0E20\u0E32\u0E04\u0E40\u0E01\u0E29\u0E15\u0E23\u0E2A\u0E2B\u0E23\u0E31\u0E10\u0E2F (NFP)" };
+var JOBLESS_CLAIMS = { name: "US Jobless Claims", nameTh: "\u0E22\u0E2D\u0E14\u0E02\u0E2D\u0E23\u0E31\u0E1A\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E34\u0E01\u0E32\u0E23\u0E27\u0E48\u0E32\u0E07\u0E07\u0E32\u0E19\u0E02\u0E2D\u0E07\u0E2A\u0E2B\u0E23\u0E31\u0E10\u0E2F" };
+var CPI = { name: "US CPI", nameTh: "\u0E14\u0E31\u0E0A\u0E19\u0E35\u0E23\u0E32\u0E04\u0E32\u0E1C\u0E39\u0E49\u0E1A\u0E23\u0E34\u0E42\u0E20\u0E04\u0E2A\u0E2B\u0E23\u0E31\u0E10\u0E2F (CPI)" };
+var FOMC = { name: "FOMC Rate Decision", nameTh: "\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E1B\u0E23\u0E30\u0E0A\u0E38\u0E21\u0E2D\u0E31\u0E15\u0E23\u0E32\u0E14\u0E2D\u0E01\u0E40\u0E1A\u0E35\u0E49\u0E22\u0E02\u0E2D\u0E07\u0E40\u0E1F\u0E14 (FOMC)" };
+function isUsEasternDstDate(year, monthIndex, day) {
+  if (monthIndex > 2 && monthIndex < 10) return true;
+  if (monthIndex < 2 || monthIndex > 10) return false;
+  if (monthIndex === 2) {
+    const firstWeekday2 = new Date(Date.UTC(year, 2, 1)).getUTCDay();
+    const secondSunday = 1 + (7 - firstWeekday2) % 7 + 7;
+    return day >= secondSunday;
+  }
+  const firstWeekday = new Date(Date.UTC(year, 10, 1)).getUTCDay();
+  const firstSunday = 1 + (7 - firstWeekday) % 7;
+  return day < firstSunday;
+}
+function usEastern830UtcHour(year, monthIndex, day) {
+  return isUsEasternDstDate(year, monthIndex, day) ? 12 : 13;
+}
+function buildUsMacroSchedule({ cpi = [], fomc = [] }) {
+  const events = [];
+  for (const [release, dates] of [[CPI, cpi], [FOMC, fomc]]) {
+    for (const date of dates) {
+      if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(date)) continue;
+      const timestampMs = Date.parse(date);
+      if (Number.isFinite(timestampMs)) events.push({ ...release, timestampMs });
+    }
+  }
+  return events.sort((a, b) => a.timestampMs - b.timestampMs);
+}
+var DEFAULT_US_MACRO_SCHEDULE = Object.freeze(
+  buildUsMacroSchedule({
+    cpi: [
+      "2026-01-13T13:30:00Z",
+      "2026-02-11T13:30:00Z",
+      "2026-03-11T12:30:00Z",
+      "2026-04-10T12:30:00Z",
+      "2026-05-12T12:30:00Z",
+      "2026-06-10T12:30:00Z",
+      "2026-07-14T12:30:00Z",
+      "2026-08-12T12:30:00Z",
+      "2026-09-11T12:30:00Z",
+      "2026-10-14T12:30:00Z",
+      "2026-11-10T13:30:00Z",
+      "2026-12-10T13:30:00Z",
+      "2027-01-13T13:30:00Z",
+      "2027-02-10T13:30:00Z",
+      "2027-03-10T13:30:00Z",
+      "2027-04-14T12:30:00Z",
+      "2027-05-12T12:30:00Z",
+      "2027-06-10T12:30:00Z",
+      "2027-07-14T12:30:00Z",
+      "2027-08-11T12:30:00Z",
+      "2027-09-15T12:30:00Z",
+      "2027-10-13T12:30:00Z",
+      "2027-11-10T13:30:00Z",
+      "2027-12-10T13:30:00Z"
+    ],
+    fomc: [
+      "2026-01-28T19:00:00Z",
+      "2026-03-18T18:00:00Z",
+      "2026-04-29T18:00:00Z",
+      "2026-06-17T18:00:00Z",
+      "2026-07-29T18:00:00Z",
+      "2026-09-16T18:00:00Z",
+      "2026-10-28T18:00:00Z",
+      "2026-12-09T19:00:00Z",
+      "2027-01-27T19:00:00Z",
+      "2027-03-17T18:00:00Z",
+      "2027-04-28T18:00:00Z",
+      "2027-06-09T18:00:00Z",
+      "2027-07-28T18:00:00Z",
+      "2027-09-15T18:00:00Z",
+      "2027-10-27T18:00:00Z",
+      "2027-12-08T19:00:00Z"
+    ]
+  })
+);
+function utcTimestampAtUsEastern830(year, monthIndex, day) {
+  const normalized = new Date(Date.UTC(year, monthIndex, day));
+  const y = normalized.getUTCFullYear();
+  const m = normalized.getUTCMonth();
+  const d = normalized.getUTCDate();
+  return Date.UTC(y, m, d, usEastern830UtcHour(y, m, d), 30);
+}
+function recurringEvents(nowMs) {
+  const bangkok = new Date(nowMs + BANGKOK_OFFSET_MS);
+  const year = bangkok.getUTCFullYear();
+  const month = bangkok.getUTCMonth();
+  const day = bangkok.getUTCDate();
+  const latestThursday = day - (bangkok.getUTCDay() + 7 - 4) % 7;
+  const events = [latestThursday, latestThursday + 7].map((dayOfMonth) => ({
+    ...JOBLESS_CLAIMS,
+    timestampMs: utcTimestampAtUsEastern830(year, month, dayOfMonth)
+  }));
+  for (const releaseMonth of [month - 1, month, month + 1]) {
+    const firstOfMonth = new Date(Date.UTC(year, releaseMonth, 1));
+    const firstWeekday = firstOfMonth.getUTCDay();
+    const firstFriday = 1 + (5 + 7 - firstWeekday) % 7;
+    events.push({
+      ...NON_FARM_PAYROLLS,
+      timestampMs: utcTimestampAtUsEastern830(firstOfMonth.getUTCFullYear(), firstOfMonth.getUTCMonth(), firstFriday)
+    });
+  }
+  return events;
+}
+function evaluateNewsBlackoutWindow(nowMs, firmId, upcomingEvents = []) {
+  const windowMinutes = TWO_MINUTE_FIRMS.has(firmId?.trim().toLowerCase() ?? "") ? 2 : 5;
+  const windowMs = windowMinutes * MINUTE_MS;
+  let activeEvent;
+  let nextEvent;
+  for (const event2 of [...upcomingEvents, ...recurringEvents(nowMs)]) {
+    const offsetMs = event2.timestampMs - nowMs;
+    if (!Number.isFinite(offsetMs)) continue;
+    if (Math.abs(offsetMs) <= windowMs && (!activeEvent || Math.abs(offsetMs) < Math.abs(activeEvent.timestampMs - nowMs))) {
+      activeEvent = event2;
+    }
+    if (offsetMs >= 0 && (!nextEvent || event2.timestampMs < nextEvent.timestampMs)) nextEvent = event2;
+  }
+  const event = activeEvent ?? nextEvent;
+  const minutesUntil = event ? (event.timestampMs - nowMs) / MINUTE_MS : null;
+  return {
+    status: activeEvent ? "BLACKOUT" : minutesUntil !== null && minutesUntil <= APPROACHING_MINUTES ? "APPROACHING" : "CLEAR",
+    eventName: event?.name ?? null,
+    eventNameTh: event?.nameTh ?? event?.name ?? null,
+    eventAtMs: event?.timestampMs ?? null,
+    minutesUntil,
+    windowMinutes,
+    ruleSummaryEn: `Modeled window of ${windowMinutes} min before and after release. Check your firm's program terms.`,
+    ruleSummaryTh: `\u0E0A\u0E48\u0E27\u0E07\u0E40\u0E1D\u0E49\u0E32\u0E23\u0E30\u0E27\u0E31\u0E07\u0E08\u0E33\u0E25\u0E2D\u0E07 ${windowMinutes} \u0E19\u0E32\u0E17\u0E35\u0E01\u0E48\u0E2D\u0E19\u0E41\u0E25\u0E30\u0E2B\u0E25\u0E31\u0E07\u0E1B\u0E23\u0E30\u0E01\u0E32\u0E28 \u0E42\u0E1B\u0E23\u0E14\u0E15\u0E23\u0E27\u0E08\u0E40\u0E07\u0E37\u0E48\u0E2D\u0E19\u0E44\u0E02\u0E02\u0E2D\u0E07\u0E42\u0E1B\u0E23\u0E41\u0E01\u0E23\u0E21\u0E17\u0E35\u0E48\u0E43\u0E0A\u0E49\u0E2D\u0E22\u0E39\u0E48`
+  };
+}
+
+// src/utils/propFirmCatalog.ts
+var PROP_FIRM_CATALOG = [
+  {
+    id: "fundednext",
+    name: "FundedNext",
+    shortName: "FundedNext",
+    market: "CFD_FUTURES",
+    websiteUrl: "https://fundednext.com",
+    rulesUrl: "https://help.fundednext.com/en/",
+    portalUrl: "https://mcp.fundednext.com",
+    portalLabel: "FundedNext Official MCP",
+    dailyLossLimitText: "5% (2-Step Stellar / Evaluation) \xB7 3% (1-Step)",
+    maxDrawdownText: "10% (2-Step) \xB7 6% (1-Step) Balance-Based / Static",
+    consistencyRuleText: "40% Best-Day Rule \u0E43\u0E19\u0E1A\u0E32\u0E07\u0E42\u0E21\u0E40\u0E14\u0E25 (\u0E40\u0E0A\u0E48\u0E19 Express/Futures; \u0E40\u0E0A\u0E47\u0E01\u0E15\u0E32\u0E21\u0E23\u0E38\u0E48\u0E19\u0E17\u0E35\u0E48\u0E16\u0E37\u0E2D)",
+    consistencyCapPct: 40,
+    newsTradingText: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E43\u0E19 Challenge; \u0E23\u0E38\u0E48\u0E19 Funded \u0E08\u0E33\u0E01\u0E31\u0E14\u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27\u0E2A\u0E33\u0E04\u0E31\u0E0D \xB15 \u0E19\u0E32\u0E17\u0E35\u0E15\u0E32\u0E21\u0E42\u0E21\u0E40\u0E14\u0E25",
+    vpsPolicySummary: "\u0E2B\u0E49\u0E32\u0E21\u0E43\u0E0A\u0E49 VPS \u0E17\u0E38\u0E01\u0E01\u0E23\u0E13\u0E35\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E15\u0E31\u0E49\u0E07\u0E41\u0E15\u0E48 $50,000 \u0E02\u0E36\u0E49\u0E19\u0E44\u0E1B \xB7 \u0E15\u0E48\u0E33\u0E01\u0E27\u0E48\u0E32 $50k \u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Private VPS + \u0E23\u0E31\u0E19 EA \u0E08\u0E23\u0E34\u0E07\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19",
+    redMustReadWarning: "\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E15\u0E31\u0E49\u0E07\u0E41\u0E15\u0E48 $50,000 \u0E2B\u0E49\u0E32\u0E21\u0E43\u0E0A\u0E49 VPS \u0E17\u0E38\u0E01\u0E01\u0E23\u0E13\u0E35 \u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1C\u0E48\u0E32\u0E19 FundedNext Official MCP \u0E2B\u0E23\u0E37\u0E2D\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32 .xlsx \u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19 \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E40\u0E25\u0E35\u0E48\u0E22\u0E07\u0E01\u0E32\u0E23\u0E1C\u0E34\u0E14\u0E01\u0E0E VPS \u0E41\u0E25\u0E30 Shared IP",
+    vpsBannedOverUsd: 5e4,
+    safeSyncChannels: ["FUNDEDNEXT_MCP", "MANUAL_XLSX", "MYFXBOOK_API"],
+    matchKeywords: ["fundednext", "funded next", "stellar", "fn"]
+  },
+  {
+    id: "ftmo",
+    name: "FTMO",
+    shortName: "FTMO",
+    market: "CFD",
+    websiteUrl: "https://ftmo.com",
+    rulesUrl: "https://ftmo.com/en/forbidden-trading-practices/",
+    portalUrl: "https://trader.ftmo.com",
+    portalLabel: "FTMO Client Area",
+    dailyLossLimitText: "5% (2-Step Standard) / 3% (1-Step) \u0E04\u0E33\u0E19\u0E27\u0E13 Equity \u0E13 00:00 CE(S)T",
+    maxDrawdownText: "10% Static (2-Step) / EOD Trailing (1-Step)",
+    consistencyRuleText: "1-Step \u0E21\u0E35 Best-Day Rule \xB7 2-Step \u0E44\u0E21\u0E48\u0E21\u0E35\u0E40\u0E1E\u0E14\u0E32\u0E19\u0E15\u0E32\u0E22\u0E15\u0E31\u0E27\u0E41\u0E15\u0E48\u0E15\u0E23\u0E27\u0E08\u0E1E\u0E24\u0E15\u0E34\u0E01\u0E23\u0E23\u0E21 Gambling/All-in",
+    consistencyCapPct: null,
+    newsTradingText: "Swing Account \u0E40\u0E17\u0E23\u0E14\u0E02\u0E48\u0E32\u0E27\u0E44\u0E14\u0E49 \xB7 Standard Account \u0E2B\u0E49\u0E32\u0E21\u0E40\u0E1B\u0E34\u0E14-\u0E1B\u0E34\u0E14\u0E43\u0E19 \xB12 \u0E19\u0E32\u0E17\u0E35\u0E23\u0E2D\u0E1A\u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07",
+    vpsPolicySummary: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E40\u0E09\u0E1E\u0E32\u0E30 Private VPS (Dedicated IP \u0E17\u0E35\u0E48\u0E21\u0E35\u0E43\u0E1A\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E08\u0E14\u0E17\u0E30\u0E40\u0E1A\u0E35\u0E22\u0E19\u0E0A\u0E37\u0E48\u0E2D\u0E04\u0E38\u0E13) \u0E2B\u0E49\u0E32\u0E21 Shared IP \u0E2B\u0E23\u0E37\u0E2D\u0E2A\u0E25\u0E31\u0E1A VPN \u0E02\u0E49\u0E32\u0E21\u0E1B\u0E23\u0E30\u0E40\u0E17\u0E28",
+    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E2B\u0E32\u0E01\u0E43\u0E0A\u0E49 VPS \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E01\u0E47\u0E1A\u0E43\u0E1A\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E40\u0E0A\u0E48\u0E32 VPS \u0E17\u0E35\u0E48\u0E23\u0E30\u0E1A\u0E38\u0E0A\u0E37\u0E48\u0E2D\u0E04\u0E38\u0E13\u0E41\u0E25\u0E30 Dedicated IP \u0E0A\u0E31\u0E14\u0E40\u0E08\u0E19 \u0E01\u0E23\u0E13\u0E35 Manual Review \u0E2B\u0E49\u0E32\u0E21\u0E25\u0E47\u0E2D\u0E01\u0E2D\u0E34\u0E19\u0E1C\u0E48\u0E32\u0E19 Shared VPS / Public VPN \u0E40\u0E14\u0E47\u0E14\u0E02\u0E32\u0E14",
+    vpsBannedOverUsd: null,
+    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
+    matchKeywords: ["ftmo"]
+  },
+  {
+    id: "the5ers",
+    name: "The5ers",
+    shortName: "The5ers",
+    market: "CFD",
+    websiteUrl: "https://the5ers.com",
+    rulesUrl: "https://the5ers.com/faqs/",
+    dailyLossLimitText: "5% Daily Pause (High Stakes) \xB7 \u0E1B\u0E23\u0E31\u0E1A\u0E15\u0E32\u0E21\u0E41\u0E1C\u0E19 Bootcamp / Hyper Growth",
+    maxDrawdownText: "10% Static (High Stakes) \xB7 4%-6% (Bootcamp/Hyper Growth)",
+    consistencyRuleText: "\u0E40\u0E02\u0E49\u0E21\u0E07\u0E27\u0E14\u0E40\u0E23\u0E37\u0E48\u0E2D\u0E07 Stop Loss \u0E15\u0E48\u0E2D\u0E2D\u0E2D\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E41\u0E25\u0E30\u0E04\u0E27\u0E32\u0E21\u0E2A\u0E21\u0E48\u0E33\u0E40\u0E2A\u0E21\u0E2D\u0E01\u0E32\u0E23\u0E27\u0E32\u0E07\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07",
+    consistencyCapPct: null,
+    newsTradingText: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E15\u0E32\u0E21\u0E41\u0E1C\u0E19 \u0E41\u0E15\u0E48\u0E2B\u0E49\u0E32\u0E21 Bracket Order / High-Frequency Arbitrage \u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27",
+    vpsPolicySummary: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 Private VPS (Dedicated IP) \u0E22\u0E37\u0E14\u0E2B\u0E22\u0E38\u0E48\u0E19\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E23\u0E31\u0E19 EA/\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C\u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E17\u0E35\u0E48\u0E44\u0E21\u0E48 Copy \u0E02\u0E49\u0E32\u0E21\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07",
+    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E2B\u0E49\u0E32\u0E21\u0E43\u0E0A\u0E49 Shared VPS \u0E23\u0E48\u0E27\u0E21\u0E01\u0E31\u0E1A\u0E40\u0E17\u0E23\u0E14\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E23\u0E32\u0E22\u0E2D\u0E37\u0E48\u0E19 \u0E41\u0E21\u0E49\u0E43\u0E0A\u0E49 Investor Password \u0E01\u0E47\u0E16\u0E39\u0E01\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01 IP \u0E23\u0E30\u0E14\u0E31\u0E1A\u0E40\u0E0B\u0E34\u0E23\u0E4C\u0E1F\u0E40\u0E27\u0E2D\u0E23\u0E4C\u0E41\u0E25\u0E30\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E02\u0E49\u0E2D\u0E2B\u0E32 Copy Trading",
+    vpsBannedOverUsd: null,
+    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
+    matchKeywords: ["5ers", "the5ers", "fivepercent", "five percent"]
+  },
+  {
+    id: "fundingpips",
+    name: "FundingPips",
+    shortName: "FundingPips",
+    market: "CFD",
+    websiteUrl: "https://fundingpips.com",
+    rulesUrl: "https://help.fundingpips.com/",
+    dailyLossLimitText: "3% - 5% (\u0E02\u0E36\u0E49\u0E19\u0E01\u0E31\u0E1A\u0E42\u0E21\u0E40\u0E14\u0E25 Zero / 1-Step / 2-Step)",
+    maxDrawdownText: "5% - 10% (Balance-Based / Static \u0E15\u0E32\u0E21\u0E23\u0E38\u0E48\u0E19)",
+    consistencyRuleText: "45% Consistency Rule \u0E43\u0E19\u0E1A\u0E32\u0E07\u0E42\u0E21\u0E40\u0E14\u0E25 (Zero / Pro) \u0E15\u0E23\u0E27\u0E08\u0E0B\u0E49\u0E33\u0E01\u0E48\u0E2D\u0E19\u0E02\u0E2D\u0E40\u0E1A\u0E34\u0E01\u0E40\u0E07\u0E34\u0E19",
+    consistencyCapPct: 45,
+    newsTradingText: "Evaluation \u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E1B\u0E01\u0E15\u0E34 \xB7 \u0E02\u0E31\u0E49\u0E19 Master/Funded \u0E40\u0E0A\u0E47\u0E01\u0E02\u0E49\u0E2D\u0E08\u0E33\u0E01\u0E31\u0E14 \xB15 \u0E19\u0E32\u0E17\u0E35\u0E23\u0E2D\u0E1A\u0E02\u0E48\u0E32\u0E27\u0E2A\u0E33\u0E04\u0E31\u0E0D",
+    vpsPolicySummary: "\u0E23\u0E30\u0E1A\u0E1A\u0E15\u0E23\u0E27\u0E08\u0E08\u0E31\u0E1A Shared IP / Group Trading \u0E40\u0E02\u0E49\u0E21\u0E07\u0E27\u0E14\u0E21\u0E32\u0E01 \u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E40\u0E09\u0E1E\u0E32\u0E30 Private Dedicated IP VPS \u0E2B\u0E23\u0E37\u0E2D Home PC",
+    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: FundingPips \u0E15\u0E23\u0E27\u0E08\u0E08\u0E31\u0E1A IP \u0E0B\u0E49\u0E33\u0E02\u0E49\u0E32\u0E21\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E40\u0E02\u0E49\u0E21\u0E07\u0E27\u0E14\u0E17\u0E35\u0E48\u0E2A\u0E38\u0E14\u0E41\u0E2B\u0E48\u0E07\u0E2B\u0E19\u0E36\u0E48\u0E07 \u0E41\u0E19\u0E30\u0E19\u0E33\u0E43\u0E0A\u0E49 Myfxbook Cloud API \u0E2B\u0E23\u0E37\u0E2D .xlsx \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 \u0E41\u0E25\u0E30\u0E2B\u0E49\u0E32\u0E21\u0E40\u0E0A\u0E48\u0E32 Shared VPS \u0E40\u0E14\u0E47\u0E14\u0E02\u0E32\u0E14",
+    vpsBannedOverUsd: null,
+    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
+    matchKeywords: ["fundingpips", "funding pips", "fp"]
+  },
+  {
+    id: "alphacapital",
+    name: "Alpha Capital Group",
+    shortName: "Alpha Capital",
+    market: "CFD",
+    websiteUrl: "https://alphacapitalgroup.uk",
+    rulesUrl: "https://help.alphacapitalgroup.uk/en/",
+    dailyLossLimitText: "4% - 5% (\u0E15\u0E32\u0E21\u0E23\u0E38\u0E48\u0E19 Alpha Pro / Alpha Swing)",
+    maxDrawdownText: "6% - 10%",
+    consistencyRuleText: "Best-Day / Consistency 40% - 50% \u0E15\u0E32\u0E21\u0E42\u0E21\u0E40\u0E14\u0E25\u0E17\u0E35\u0E48\u0E40\u0E25\u0E37\u0E2D\u0E01 (\u0E40\u0E0A\u0E47\u0E01\u0E43\u0E19 Client Dashboard)",
+    consistencyCapPct: 40,
+    newsTradingText: "Alpha Pro \u0E08\u0E33\u0E01\u0E31\u0E14 \xB12 \u0E19\u0E32\u0E17\u0E35\u0E23\u0E2D\u0E1A\u0E02\u0E48\u0E32\u0E27\u0E2A\u0E33\u0E04\u0E31\u0E0D \xB7 Alpha Swing \u0E40\u0E17\u0E23\u0E14\u0E02\u0E48\u0E32\u0E27\u0E41\u0E25\u0E30\u0E16\u0E37\u0E2D\u0E02\u0E49\u0E32\u0E21\u0E2A\u0E31\u0E1B\u0E14\u0E32\u0E2B\u0E4C\u0E44\u0E14\u0E49",
+    vpsPolicySummary: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E40\u0E09\u0E1E\u0E32\u0E30 VPS \u0E17\u0E35\u0E48\u0E21\u0E35 Dedicated IP \u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19\u0E2D\u0E32\u0E08\u0E02\u0E2D\u0E43\u0E1A\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E01\u0E48\u0E2D\u0E19\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E01\u0E32\u0E23\u0E08\u0E48\u0E32\u0E22\u0E40\u0E07\u0E34\u0E19",
+    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19\u0E2D\u0E32\u0E08\u0E02\u0E2D\u0E2B\u0E25\u0E31\u0E01\u0E10\u0E32\u0E19 Dedicated IP Invoice \u0E17\u0E35\u0E48\u0E21\u0E35\u0E0A\u0E37\u0E48\u0E2D\u0E15\u0E23\u0E07\u0E01\u0E31\u0E1A\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E01\u0E48\u0E2D\u0E19\u0E08\u0E48\u0E32\u0E22\u0E40\u0E07\u0E34\u0E19 \u0E43\u0E0A\u0E49 Myfxbook API \u0E2B\u0E23\u0E37\u0E2D PC \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E1B\u0E25\u0E2D\u0E14\u0E20\u0E31\u0E22\u0E17\u0E35\u0E48\u0E2A\u0E38\u0E14",
+    vpsBannedOverUsd: null,
+    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
+    matchKeywords: ["alpha", "acg", "alpha capital"]
+  },
+  {
+    id: "e8markets",
+    name: "E8 Markets",
+    shortName: "E8 Markets",
+    market: "CFD_FUTURES",
+    websiteUrl: "https://e8markets.com",
+    rulesUrl: "https://help.e8markets.com/",
+    dailyLossLimitText: "2.5% - 4% (\u0E1B\u0E23\u0E31\u0E1A Preset \u0E44\u0E14\u0E49\u0E43\u0E19\u0E23\u0E38\u0E48\u0E19 E8 One / Signature / Classic)",
+    maxDrawdownText: "4% - 10% (EOD Trailing \u0E2B\u0E23\u0E37\u0E2D Static \u0E15\u0E32\u0E21 Preset)",
+    consistencyRuleText: "40% Best-Day Rule \u0E43\u0E19\u0E1A\u0E32\u0E07\u0E23\u0E38\u0E48\u0E19 (\u0E40\u0E0A\u0E48\u0E19 E8 One / Funded Stage)",
+    consistencyCapPct: 40,
+    newsTradingText: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E43\u0E19\u0E01\u0E23\u0E2D\u0E1A\u0E1B\u0E01\u0E15\u0E34 \u0E23\u0E30\u0E27\u0E31\u0E07 Slippage \u0E41\u0E25\u0E30\u0E15\u0E23\u0E27\u0E08\u0E40\u0E07\u0E37\u0E48\u0E2D\u0E19\u0E44\u0E02 Payout \u0E1B\u0E23\u0E30\u0E08\u0E33\u0E23\u0E38\u0E48\u0E19\u0E1A\u0E19 E8X",
+    vpsPolicySummary: "\u0E2B\u0E49\u0E32\u0E21 Shared VPS \u0E41\u0E25\u0E30\u0E15\u0E23\u0E27\u0E08\u0E08\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E2A\u0E25\u0E31\u0E1A\u0E1B\u0E23\u0E30\u0E40\u0E17\u0E28/IP \u0E02\u0E49\u0E32\u0E21\u0E42\u0E0B\u0E19\u0E40\u0E27\u0E25\u0E32\u0E23\u0E30\u0E2B\u0E27\u0E48\u0E32\u0E07\u0E40\u0E17\u0E23\u0E14\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E40\u0E02\u0E49\u0E21\u0E07\u0E27\u0E14",
+    redMustReadWarning: "\u0E2B\u0E49\u0E32\u0E21\u0E2A\u0E25\u0E31\u0E1A\u0E1B\u0E23\u0E30\u0E40\u0E17\u0E28\u0E02\u0E2D\u0E07 IP \u0E1A\u0E48\u0E2D\u0E22 \u0E43\u0E0A\u0E49 VPN \u0E2A\u0E32\u0E18\u0E32\u0E23\u0E13\u0E30 \u0E2B\u0E23\u0E37\u0E2D\u0E2A\u0E25\u0E31\u0E1A Node \u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1C\u0E48\u0E32\u0E19 Myfxbook API \u0E2B\u0E23\u0E37\u0E2D .xlsx \u0E44\u0E21\u0E48\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01 IP \u0E43\u0E2B\u0E21\u0E48\u0E1A\u0E19\u0E1E\u0E2D\u0E23\u0E4C\u0E15",
+    vpsBannedOverUsd: null,
+    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
+    matchKeywords: ["e8", "e8markets", "e8 funding"]
+  },
+  {
+    id: "topstep",
+    name: "Topstep",
+    shortName: "Topstep",
+    market: "FUTURES",
+    websiteUrl: "https://www.topstep.com",
+    rulesUrl: "https://help.topstep.com/",
+    portalUrl: "https://app.topstepx.com",
+    portalLabel: "TopstepX Web / ProjectX",
+    dailyLossLimitText: "Optional DLL \u0E43\u0E19 Trading Combine (\u0E40\u0E0A\u0E48\u0E19 $1,000 \u0E1A\u0E19\u0E1E\u0E2D\u0E23\u0E4C\u0E15 $50K)",
+    maxDrawdownText: "End-of-Day (EOD) Trailing Maximum Loss Limit (\u0E25\u0E47\u0E2D\u0E01\u0E17\u0E35\u0E48\u0E17\u0E38\u0E19\u0E15\u0E31\u0E49\u0E07\u0E15\u0E49\u0E19)",
+    consistencyRuleText: "55% Consistency Rule (Trading Combine) / \u0E40\u0E01\u0E13\u0E11\u0E4C Express Funded (XFA)",
+    consistencyCapPct: 55,
+    newsTradingText: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E1A\u0E19 Futures \u0E20\u0E32\u0E22\u0E43\u0E15\u0E49\u0E01\u0E0E CME \u0E41\u0E25\u0E30\u0E01\u0E32\u0E23\u0E27\u0E32\u0E07 Stop/Risk \u0E17\u0E35\u0E48\u0E40\u0E2B\u0E21\u0E32\u0E30\u0E2A\u0E21",
+    vpsPolicySummary: "TopstepX \u0E40\u0E1B\u0E47\u0E19 Web-based \u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 VPS \xB7 \u0E2B\u0E32\u0E01\u0E43\u0E0A\u0E49 NinjaTrader/Rithmic \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19 Private Dedicated VPS \u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19",
+    redMustReadWarning: "TopstepX \u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49\u0E42\u0E14\u0E22\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 VPS \u0E14\u0E36\u0E07\u0E2A\u0E16\u0E34\u0E15\u0E34\u0E40\u0E02\u0E49\u0E32 TallyNX Desk \u0E1C\u0E48\u0E32\u0E19 ProjectX / TopstepX Cloud API",
+    vpsBannedOverUsd: null,
+    safeSyncChannels: ["PROJECTX_API", "MANUAL_XLSX"],
+    matchKeywords: ["topstep", "topstepx", "projectx"]
+  },
+  {
+    id: "apex",
+    name: "Apex Trader Funding",
+    shortName: "Apex",
+    market: "FUTURES",
+    websiteUrl: "https://apextraderfunding.com",
+    rulesUrl: "https://support.apextraderfunding.com/",
+    dailyLossLimitText: "EOD Evaluation \u0E21\u0E35 Fixed DLL \xB7 Intraday Evaluation \u0E44\u0E21\u0E48\u0E21\u0E35 DLL",
+    maxDrawdownText: "Intraday Trailing \u0E2B\u0E23\u0E37\u0E2D EOD Trailing (PA \u0E2B\u0E22\u0E38\u0E14\u0E15\u0E32\u0E21\u0E17\u0E35\u0E48 Balance + $100)",
+    consistencyRuleText: "50% Windfall / Consistency Rule \u0E43\u0E19 PA \u0E01\u0E48\u0E2D\u0E19\u0E02\u0E2D Payout (30% \u0E43\u0E19\u0E41\u0E1C\u0E19\u0E40\u0E01\u0E48\u0E32\u0E1A\u0E32\u0E07\u0E23\u0E38\u0E48\u0E19)",
+    consistencyCapPct: 50,
+    newsTradingText: "\u0E2B\u0E49\u0E32\u0E21 One-sided Flipping / DCA \u0E44\u0E23\u0E49\u0E08\u0E38\u0E14\u0E15\u0E31\u0E14\u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27 \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E17\u0E23\u0E14\u0E41\u0E1A\u0E1A\u0E21\u0E35\u0E01\u0E23\u0E2D\u0E1A\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E0A\u0E31\u0E14\u0E40\u0E08\u0E19",
+    vpsPolicySummary: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 Private VPS \u0E43\u0E19 Chicago \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E25\u0E14\u0E04\u0E27\u0E32\u0E21\u0E2B\u0E19\u0E48\u0E27\u0E07 \u0E2B\u0E49\u0E32\u0E21\u0E41\u0E0A\u0E23\u0E4C VPS \u0E2B\u0E23\u0E37\u0E2D\u0E43\u0E0A\u0E49 IP \u0E40\u0E14\u0E35\u0E22\u0E27\u0E01\u0E31\u0E19\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E02\u0E2D\u0E07\u0E1C\u0E39\u0E49\u0E2D\u0E37\u0E48\u0E19",
+    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E43\u0E19\u0E02\u0E31\u0E49\u0E19 PA \u0E21\u0E35\u0E01\u0E0E 50% Consistency \u0E41\u0E25\u0E30\u0E01\u0E0E\u0E08\u0E33\u0E01\u0E31\u0E14\u0E01\u0E32\u0E23\u0E16\u0E37\u0E2D Contract / DCA \u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27 \u0E2B\u0E32\u0E01\u0E43\u0E0A\u0E49 VPS \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07 Private \u0E40\u0E09\u0E1E\u0E32\u0E30\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13\u0E40\u0E2D\u0E07\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19",
+    vpsBannedOverUsd: null,
+    safeSyncChannels: ["PROJECTX_API", "MANUAL_XLSX"],
+    matchKeywords: ["apex", "apex trader"]
+  },
+  {
+    id: "tpt",
+    name: "Take Profit Trader",
+    shortName: "TPT",
+    market: "FUTURES",
+    websiteUrl: "https://takeprofittrader.com",
+    rulesUrl: "https://takeprofittraderhelp.zendesk.com/",
+    dailyLossLimitText: "\u0E44\u0E21\u0E48\u0E21\u0E35 Daily Loss Limit (\u0E04\u0E38\u0E21\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E1C\u0E48\u0E32\u0E19 Trailing Drawdown)",
+    maxDrawdownText: "EOD Trailing (Test & PRO+) \xB7 Intraday Trailing (PRO Sim-Funded)",
+    consistencyRuleText: "50% Best-Day Rule \u0E43\u0E19\u0E02\u0E31\u0E49\u0E19 Test (\u0E02\u0E31\u0E49\u0E19 PRO Funded \u0E22\u0E01\u0E40\u0E25\u0E34\u0E01 Consistency Cap)",
+    consistencyCapPct: 50,
+    newsTradingText: "Test \u0E40\u0E17\u0E23\u0E14\u0E44\u0E14\u0E49\u0E1B\u0E01\u0E15\u0E34 \xB7 \u0E02\u0E31\u0E49\u0E19 PRO Live \u0E40\u0E0A\u0E47\u0E01\u0E02\u0E49\u0E2D\u0E08\u0E33\u0E01\u0E31\u0E14 \xB11 \u0E19\u0E32\u0E17\u0E35\u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27 High-Impact",
+    vpsPolicySummary: "\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Private Dedicated VPS \u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A Rithmic / NinjaTrader \u0E2B\u0E49\u0E32\u0E21 Shared IP",
+    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E40\u0E21\u0E37\u0E48\u0E2D\u0E02\u0E36\u0E49\u0E19\u0E02\u0E31\u0E49\u0E19 PRO (Sim-Funded) \u0E23\u0E30\u0E1A\u0E1A\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E08\u0E32\u0E01 EOD \u0E40\u0E1B\u0E47\u0E19 Intraday Trailing Drawdown (\u0E44\u0E25\u0E48\u0E15\u0E32\u0E21\u0E01\u0E33\u0E44\u0E23\u0E17\u0E35\u0E48\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E1B\u0E34\u0E14\u0E17\u0E31\u0E19\u0E17\u0E35) \u0E15\u0E49\u0E2D\u0E07\u0E04\u0E38\u0E21 RR \u0E41\u0E25\u0E30\u0E1B\u0E34\u0E14\u0E08\u0E1A\u0E15\u0E32\u0E21\u0E41\u0E1C\u0E19\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E40\u0E04\u0E23\u0E48\u0E07\u0E04\u0E23\u0E31\u0E14",
+    vpsBannedOverUsd: null,
+    safeSyncChannels: ["PROJECTX_API", "MANUAL_XLSX"],
+    matchKeywords: ["take profit trader", "tpt"]
+  },
+  {
+    id: "mffu",
+    name: "MyFundedFutures (MFFU)",
+    shortName: "MFFU",
+    market: "FUTURES",
+    websiteUrl: "https://myfundedfutures.com",
+    rulesUrl: "https://help.myfundedfutures.com/",
+    dailyLossLimitText: "\u0E44\u0E21\u0E48\u0E21\u0E35 (Rapid / Pro) \xB7 Soft DLL (Builder Plan)",
+    maxDrawdownText: "Intraday Trailing (Rapid/Pro) \xB7 EOD Trailing (Rapid EOD) \xB7 Static (Studio)",
+    consistencyRuleText: "50% (Rapid/Pro) \xB7 30% (Rapid EOD) \xB7 Builder \u0E15\u0E23\u0E27\u0E08 Consistency \u0E0A\u0E48\u0E27\u0E07\u0E40\u0E1A\u0E34\u0E01\u0E40\u0E07\u0E34\u0E19",
+    consistencyCapPct: 50,
+    newsTradingText: "\u0E40\u0E0A\u0E47\u0E01\u0E15\u0E32\u0E21\u0E23\u0E38\u0E48\u0E19\u0E1A\u0E31\u0E0D\u0E0A\u0E35 (\u0E1A\u0E32\u0E07\u0E23\u0E38\u0E48\u0E19\u0E1A\u0E19 Sim-Funded \u0E08\u0E33\u0E01\u0E31\u0E14\u0E40\u0E17\u0E23\u0E14\u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27\u0E2A\u0E33\u0E04\u0E31\u0E0D \xB12 \u0E19\u0E32\u0E17\u0E35)",
+    vpsPolicySummary: "\u0E2B\u0E49\u0E32\u0E21 Shared VPS / Proxy \u0E2B\u0E23\u0E37\u0E2D\u0E01\u0E32\u0E23\u0E43\u0E0A\u0E49 IP \u0E40\u0E14\u0E35\u0E22\u0E27\u0E01\u0E31\u0E19\u0E04\u0E27\u0E1A\u0E04\u0E38\u0E21\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E2B\u0E25\u0E32\u0E22\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07 (Account Management)",
+    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E1B\u0E23\u0E30\u0E40\u0E20\u0E17 Drawdown \u0E02\u0E2D\u0E07\u0E41\u0E1C\u0E19\u0E17\u0E35\u0E48\u0E16\u0E37\u0E2D (Intraday vs EOD vs Static) \u0E41\u0E25\u0E30\u0E01\u0E0E Best-Day % \u0E01\u0E48\u0E2D\u0E19\u0E01\u0E14\u0E40\u0E1A\u0E34\u0E01\u0E40\u0E07\u0E34\u0E19\u0E43\u0E19 Dashboard \u0E02\u0E2D\u0E07 MFFU \u0E17\u0E38\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07",
+    vpsBannedOverUsd: null,
+    safeSyncChannels: ["PROJECTX_API", "MANUAL_XLSX"],
+    matchKeywords: ["mffu", "myfundedfutures", "my funded futures"]
+  }
+];
+function findMatchingPropFirm(accountName, brokerName, brokerServer) {
+  const haystack = `${accountName || ""} ${brokerName || ""} ${brokerServer || ""}`.toLowerCase();
+  return PROP_FIRM_CATALOG.find((firm) => firm.matchKeywords.some((keyword) => haystack.includes(keyword)));
+}
+
+// src/utils/telegramGodtier.ts
+var DEFAULT_DESK_APP_URL = "https://desk.tallynx.com";
+var STALE_SYNC_AFTER_MS = 15 * 6e4;
+var BANGKOK_OFFSET_MS2 = 7 * 60 * 6e4;
+var TELEGRAM_GODTIER_BOT_COMMANDS = [
+  { command: "status", description: "\u{1F4CA} Live HUD, ASCII Risk Gauge & Sparkline" },
+  { command: "briefing", description: "\u{1F305} Daily Pre-Session Risk & Macro Briefing" },
+  { command: "dd", description: "\u{1F6E1}\uFE0F Daily & Overall Drawdown Headroom" },
+  { command: "quickrisk", description: "\u26A1 Conservative Risk & Lot Math (/quickrisk 100000 200)" },
+  { command: "news", description: "\u{1F4F0} US Macro News Blackout Radar (UTC / BKK)" },
+  { command: "rules", description: "\u{1F4D1} Prop Firm Rules Matrix (/rules ftmo)" },
+  { command: "cooldown", description: "\u{1F512} Start Discipline Cooldown Timer in Desk" },
+  { command: "help", description: "\u2753 Command Guide & AI Risk Brain" }
+];
+function escapeTelegramHtml(raw) {
+  return String(raw).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function renderAsciiRiskGauge(usedPct, width = 10) {
+  const safeWidth = Math.max(4, Math.min(20, Math.round(width)));
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(usedPct) ? usedPct : 0));
+  const filled = Math.round(clamped / 100 * safeWidth);
+  const empty = Math.max(0, safeWidth - filled);
+  return `[${"\u2588".repeat(filled)}${"\u2591".repeat(empty)}] ${clamped.toFixed(0)}%`;
+}
+function renderAsciiSparkline(values) {
+  const clean = values.filter((v) => Number.isFinite(v));
+  if (clean.length === 0) return "\u2584\u2584\u2584\u2584\u2584";
+  const ticks = ["\u2581", "\u2582", "\u2583", "\u2584", "\u2585", "\u2586", "\u2587", "\u2588"];
+  const min = Math.min(...clean);
+  const max = Math.max(...clean);
+  const diff = max - min;
+  if (diff <= 0) return ticks[3].repeat(clean.length);
+  return clean.map((v) => {
+    const idx = Math.max(0, Math.min(ticks.length - 1, Math.round((v - min) / diff * (ticks.length - 1))));
+    return ticks[idx];
+  }).join("");
+}
+function humaniseAgeMs(ageMs, lang = "en") {
+  const safeMs = Math.max(0, ageMs);
+  const sec = Math.floor(safeMs / 1e3);
+  if (sec < 60) return lang === "th" ? `${sec} \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35` : `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return lang === "th" ? `${min} \u0E19\u0E32\u0E17\u0E35` : `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 48) return lang === "th" ? `${hr} \u0E0A\u0E21.` : `${hr}h`;
+  const days = Math.floor(hr / 24);
+  return lang === "th" ? `${days} \u0E27\u0E31\u0E19` : `${days}d`;
+}
+function fmtUsd(value, privacyMasked) {
+  if (privacyMasked) return "[masked]";
+  const dec = new Decimal4(Number.isFinite(value) ? value : 0);
+  const abs = dec.abs().toFixed(2);
+  const withCommas = abs.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return dec.isNegative() ? `-$${withCommas}` : `$${withCommas}`;
+}
+function fmtSignedUsd(value, privacyMasked) {
+  if (privacyMasked) return "[masked]";
+  const dec = new Decimal4(Number.isFinite(value) ? value : 0);
+  const abs = dec.abs().toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return dec.isNegative() ? `-$${abs}` : `+$${abs}`;
+}
+function formatUtcAndBkk(timestampMs) {
+  const utc = new Date(timestampMs);
+  const bkk = new Date(timestampMs + BANGKOK_OFFSET_MS2);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const pad = (n) => String(n).padStart(2, "0");
+  const utcStr = `${months[utc.getUTCMonth()]} ${pad(utc.getUTCDate())}, ${pad(utc.getUTCHours())}:${pad(utc.getUTCMinutes())} UTC`;
+  const bkkStr = `${pad(bkk.getUTCHours())}:${pad(bkk.getUTCMinutes())} BKK`;
+  return `${utcStr} / ${bkkStr}`;
+}
+function getGodtierCommandKeyboard(options = {}) {
+  const lang = options.lang ?? "en";
+  const deskUrl = (options.deskUrl || DEFAULT_DESK_APP_URL).replace(/\/+$/, "");
+  const accounts = options.accounts ?? [];
+  const rows = [];
+  if (accounts.length > 1) {
+    const switcherRow = accounts.slice(0, 4).map((acc) => {
+      const isActive = acc.portId === (options.activePortId ?? accounts[0]?.portId);
+      const shortLabel = (acc.accountNumber ? `#${acc.accountNumber}` : acc.accountName).slice(0, 14);
+      return {
+        text: isActive ? `\u25B8 ${shortLabel} \u25C2` : shortLabel,
+        callback_data: `btn:switch:${acc.portId.slice(0, 40)}`
+      };
+    });
+    rows.push(switcherRow);
+  }
+  const openDeskBtn = options.includeWebApp ? { text: lang === "th" ? "\u{1F4F1} \u0E40\u0E1B\u0E34\u0E14 TallyNX Desk" : "\u{1F4F1} Open TallyNX Desk", web_app: { url: deskUrl } } : { text: lang === "th" ? "\u{1F4F1} \u0E40\u0E1B\u0E34\u0E14 TallyNX Desk" : "\u{1F4F1} Open TallyNX Desk", url: deskUrl };
+  rows.push([
+    openDeskBtn,
+    { text: lang === "th" ? "\u{1F512} \u0E1E\u0E31\u0E01\u0E40\u0E17\u0E23\u0E14 15 \u0E19\u0E32\u0E17\u0E35" : "\u{1F512} 15m Cooldown", url: `${deskUrl}/?cooldown_minutes=15` }
+  ]);
+  rows.push([
+    { text: lang === "th" ? "\u{1F4CA} \u0E2A\u0E16\u0E32\u0E19\u0E30\u0E2A\u0E14 HUD" : "\u{1F4CA} Live Status HUD", callback_data: "btn:status" },
+    { text: lang === "th" ? "\u{1F305} \u0E2A\u0E23\u0E38\u0E1B\u0E40\u0E0A\u0E49\u0E32 Briefing" : "\u{1F305} Daily Briefing", callback_data: "btn:briefing" }
+  ]);
+  rows.push([
+    { text: lang === "th" ? "\u{1F6E1}\uFE0F \u0E1E\u0E37\u0E49\u0E19\u0E17\u0E35\u0E48 DD" : "\u{1F6E1}\uFE0F DD Headroom", callback_data: "btn:dd" },
+    { text: lang === "th" ? "\u26A1 \u0E04\u0E33\u0E19\u0E27\u0E13\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07" : "\u26A1 Max Safe Lot", callback_data: "btn:calc_lot:XAUUSD" }
+  ]);
+  rows.push([
+    { text: lang === "th" ? "\u{1F4F0} \u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07 Blackout" : "\u{1F4F0} News Blackout", callback_data: "btn:news" },
+    { text: lang === "th" ? "\u{1F4D1} \u0E01\u0E0E\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19" : "\u{1F4D1} Prop Rules", callback_data: "btn:rules" }
+  ]);
+  rows.push([
+    { text: lang === "th" ? "\u{1F9E0} \u0E16\u0E32\u0E21 AI Risk Brain" : "\u{1F9E0} Ask Risk AI", callback_data: "btn:ai_prompt" },
+    { text: lang === "th" ? "\u2753 \u0E04\u0E39\u0E48\u0E21\u0E37\u0E2D\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07" : "\u2753 Command Guide", callback_data: "btn:help" }
+  ]);
+  return { inline_keyboard: rows };
+}
+function selectTargetAccount(snapshot, preferredPortId) {
+  if (!snapshot || snapshot.accounts.length === 0) return null;
+  const targetId = preferredPortId ?? snapshot.activePortId;
+  if (targetId) {
+    const found = snapshot.accounts.find((a) => a.portId === targetId || a.accountNumber === targetId);
+    if (found) return found;
+  }
+  return snapshot.accounts[0] ?? null;
+}
+function formatGodtierStatusMessage(snapshot, options = {}) {
+  const lang = options.lang ?? snapshot?.lang ?? "en";
+  const nowMs = options.nowMs ?? Date.now();
+  const deskUrl = (options.deskUrl || DEFAULT_DESK_APP_URL).replace(/\/+$/, "");
+  const privacyMasked = Boolean(snapshot?.privacyMasked);
+  const acc = selectTargetAccount(snapshot, options.activePortId);
+  if (!acc || !snapshot) {
+    return lang === "th" ? `\u{1F3DB}\uFE0F <b>TALLYNX GOD-TIER RISK HUD</b>
+
+\u26A0\uFE0F <i>\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E08\u0E32\u0E01 Desk</i>
+
+\u0E40\u0E1B\u0E34\u0E14 <a href="${escapeTelegramHtml(deskUrl)}">TallyNX Desk \u2192 \u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 \u2192 \u0E01\u0E32\u0E23\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19</a> \u0E41\u0E25\u0E49\u0E27\u0E01\u0E14 <b>\u0E0B\u0E34\u0E07\u0E01\u0E4C HUD \u0E44\u0E1B\u0E22\u0E31\u0E07 Telegram</b> \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E14\u0E39 Balance, Equity, ASCII Risk Gauge \u0E41\u0E25\u0E30 Sparkline \u0E2A\u0E14` : `\u{1F3DB}\uFE0F <b>TALLYNX GOD-TIER RISK HUD</b>
+
+\u26A0\uFE0F <i>No portfolio telemetry snapshot synced yet.</i>
+
+Open <a href="${escapeTelegramHtml(deskUrl)}">TallyNX Desk \u2192 Settings \u2192 Alerts</a> to sync your read-only portfolio HUD, ASCII Risk Gauge, and Equity Sparkline.`;
+  }
+  const dailyLim = Math.max(0.1, acc.dailyDdLimitPct || 5);
+  const overallLim = Math.max(0.1, acc.overallDdLimitPct || 10);
+  const dailyDd = Math.max(0, acc.dailyDdPct || 0);
+  const overallDd = Math.max(0, acc.overallDdPct || 0);
+  const dailyUsedRatio = Math.min(100, dailyDd / dailyLim * 100);
+  const overallUsedRatio = Math.min(100, overallDd / overallLim * 100);
+  const dailyHeadroom = Math.max(0, dailyLim - dailyDd);
+  const overallHeadroom = Math.max(0, overallLim - overallDd);
+  const maxUsedPct = Math.max(dailyUsedRatio, overallUsedRatio);
+  const riskGauge = renderAsciiRiskGauge(maxUsedPct);
+  const floatPct = acc.balanceUsd > 0 ? acc.floatingPnlUsd / acc.balanceUsd * 100 : 0;
+  const trendBadge = acc.floatingPnlUsd >= 0 ? "\u{1F7E2} \u{1F4C8}" : "\u{1F534} \u{1F4C9}";
+  const sparkSource = acc.sparklineValues && acc.sparklineValues.length >= 2 ? acc.sparklineValues : [
+    acc.balanceUsd,
+    acc.balanceUsd + acc.floatingPnlUsd * 0.25,
+    acc.balanceUsd + acc.floatingPnlUsd * 0.5,
+    acc.balanceUsd + acc.floatingPnlUsd * 0.75,
+    acc.equityUsd
+  ];
+  const sparkline = renderAsciiSparkline(sparkSource);
+  let feedStatusLine;
+  if (acc.provider === "NONE") {
+    feedStatusLine = lang === "th" ? "\u{1F7E1} <b>\u0E42\u0E2B\u0E21\u0E14\u0E0B\u0E34\u0E07\u0E01\u0E4C:</b> Manual / Statement (\u0E44\u0E21\u0E48\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34)" : "\u{1F7E1} <b>Feed Mode:</b> Manual / Statement Snapshot";
+  } else if (acc.reconnectRequired || !acc.connected) {
+    feedStatusLine = lang === "th" ? `\u{1F534} <b>\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E1F\u0E35\u0E14 (${acc.provider}):</b> \u0E02\u0E32\u0E14\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E15\u0E23\u0E27\u0E08 MT5/Bridge` : `\u{1F534} <b>Feed (${acc.provider}):</b> Disconnected \u2014 Reconnect required`;
+  } else if (acc.lastSyncAtMs === null) {
+    feedStatusLine = lang === "th" ? `\u26A0\uFE0F <b>\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E1F\u0E35\u0E14 (${acc.provider}):</b> \u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E40\u0E04\u0E22\u0E44\u0E14\u0E49\u0E23\u0E31\u0E1A Heartbeat` : `\u26A0\uFE0F <b>Feed (${acc.provider}):</b> Never checked in (awaiting heartbeat)`;
+  } else {
+    const ageMs = Math.max(0, nowMs - acc.lastSyncAtMs);
+    if (ageMs > STALE_SYNC_AFTER_MS) {
+      feedStatusLine = lang === "th" ? `\u26A0\uFE0F <b>\u0E2A\u0E31\u0E0D\u0E0D\u0E32\u0E13\u0E04\u0E49\u0E32\u0E07 (${humaniseAgeMs(ageMs, "th")} \u0E17\u0E35\u0E48\u0E41\u0E25\u0E49\u0E27):</b> \u0E15\u0E31\u0E27\u0E40\u0E25\u0E02\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07\u0E44\u0E21\u0E48\u0E43\u0E0A\u0E48\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E2A\u0E14` : `\u26A0\uFE0F <b>Stale Feed (${humaniseAgeMs(ageMs, "en")} ago):</b> Figures below are from last check-in, not live`;
+    } else {
+      feedStatusLine = lang === "th" ? `\u{1F7E2} <b>\u0E1F\u0E35\u0E14\u0E2A\u0E14 (${acc.provider}):</b> \u0E2D\u0E31\u0E1B\u0E40\u0E14\u0E15 ${humaniseAgeMs(ageMs, "th")} \u0E17\u0E35\u0E48\u0E41\u0E25\u0E49\u0E27` : `\u{1F7E2} <b>Live Feed (${acc.provider}):</b> Checked in ${humaniseAgeMs(ageMs, "en")} ago`;
+    }
+  }
+  const riskBadge = maxUsedPct >= 90 ? lang === "th" ? "\u{1F6A8} \u0E27\u0E34\u0E01\u0E24\u0E15 (CRITICAL)" : "\u{1F6A8} CRITICAL" : maxUsedPct >= 70 ? lang === "th" ? "\u26A0\uFE0F \u0E40\u0E1D\u0E49\u0E32\u0E23\u0E30\u0E27\u0E31\u0E07 (CAUTION)" : "\u26A0\uFE0F CAUTION" : lang === "th" ? "\u{1F7E2} \u0E1B\u0E01\u0E15\u0E34 (NOMINAL)" : "\u{1F7E2} NOMINAL";
+  const accountIdx = Math.max(0, snapshot.accounts.findIndex((a) => a.portId === acc.portId)) + 1;
+  const multiNote = snapshot.accounts.length > 1 ? lang === "th" ? `\u{1F504} <i>\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E17\u0E35\u0E48 ${accountIdx} \u0E08\u0E32\u0E01 ${snapshot.accounts.length} \u2014 \u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E2A\u0E25\u0E31\u0E1A\u0E1E\u0E2D\u0E23\u0E4C\u0E15</i>
+` : `\u{1F504} <i>Viewing account ${accountIdx} of ${snapshot.accounts.length} \u2014 tap buttons below to switch</i>
+` : "";
+  const accountLabel = escapeTelegramHtml(acc.accountName);
+  const accNumTag = acc.accountNumber ? ` (<code>#${escapeTelegramHtml(acc.accountNumber)}</code>)` : "";
+  const alertCount = acc.activeAlertsCount ?? 0;
+  return [
+    lang === "th" ? "\u{1F3DB}\uFE0F <b>TALLYNX GOD-TIER RISK HUD \u2014 \u0E2A\u0E16\u0E32\u0E19\u0E30\u0E2A\u0E14</b>" : "\u{1F3DB}\uFE0F <b>TALLYNX GOD-TIER RISK HUD \u2014 LIVE TELEMETRY</b>",
+    "",
+    `${multiNote}<b>${lang === "th" ? "\u0E1E\u0E2D\u0E23\u0E4C\u0E15" : "Account"}:</b> ${accountLabel}${accNumTag}`,
+    `<b>${lang === "th" ? "\u0E23\u0E30\u0E14\u0E31\u0E1A\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07" : "Risk Posture"}:</b> ${riskBadge}${alertCount > 0 ? ` \xB7 \u{1F514} ${alertCount} ${lang === "th" ? "\u0E40\u0E15\u0E37\u0E2D\u0E19\u0E27\u0E34\u0E19\u0E31\u0E22" : "guardrail(s)"}` : ""}`,
+    feedStatusLine,
+    `<b>Balance / Equity:</b> <b>${fmtUsd(acc.balanceUsd, privacyMasked)}</b> / <b>${fmtUsd(acc.equityUsd, privacyMasked)}</b>`,
+    `${trendBadge} <b>${lang === "th" ? "\u0E41\u0E19\u0E27\u0E42\u0E19\u0E49\u0E21 Equity" : "Equity Trend"}:</b> <code>${sparkline}</code> (${fmtSignedUsd(acc.floatingPnlUsd, privacyMasked)} / ${floatPct >= 0 ? "+" : ""}${floatPct.toFixed(2)}%)`,
+    `\u{1F6E1}\uFE0F <b>${lang === "th" ? "\u0E01\u0E32\u0E23\u0E43\u0E0A\u0E49\u0E40\u0E1E\u0E14\u0E32\u0E19\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07" : "Risk Utilization"}:</b> <code>${riskGauge}</code>`,
+    "",
+    `\u2022 <b>Daily DD:</b> <code>${renderAsciiRiskGauge(dailyUsedRatio, 8)}</code> (${dailyHeadroom.toFixed(2)}% ${lang === "th" ? "\u0E04\u0E07\u0E40\u0E2B\u0E25\u0E37\u0E2D\u0E08\u0E32\u0E01" : "left of"} ${dailyLim.toFixed(1)}%)`,
+    `\u2022 <b>Overall DD:</b> <code>${renderAsciiRiskGauge(overallUsedRatio, 8)}</code> (${overallHeadroom.toFixed(2)}% ${lang === "th" ? "\u0E04\u0E07\u0E40\u0E2B\u0E25\u0E37\u0E2D\u0E08\u0E32\u0E01" : "left of"} ${overallLim.toFixed(1)}%)`,
+    "",
+    lang === "th" ? "<i>TallyNX Desk \xB7 \u0E0B\u0E2D\u0E1F\u0E15\u0E4C\u0E41\u0E27\u0E23\u0E4C\u0E40\u0E1D\u0E49\u0E32\u0E23\u0E30\u0E27\u0E31\u0E07\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07 Non-Custodial (\u0E2D\u0E48\u0E32\u0E19\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E40\u0E14\u0E35\u0E22\u0E27 \u0E44\u0E21\u0E48\u0E2A\u0E48\u0E07\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E40\u0E17\u0E23\u0E14)</i>" : "<i>TallyNX Desk \xB7 Non-Custodial Read-Only Risk Monitor (Zero Trade Execution)</i>"
+  ].join("\n");
+}
+function formatDrawdownHeadroomMessage(snapshot, langOverride) {
+  const lang = langOverride ?? snapshot?.lang ?? "en";
+  const privacyMasked = Boolean(snapshot?.privacyMasked);
+  if (!snapshot || snapshot.accounts.length === 0) {
+    return lang === "th" ? "\u{1F6E1}\uFE0F <b>TALLYNX DRAWDOWN HEADROOM</b>\n\n\u26A0\uFE0F <i>\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E17\u0E35\u0E48\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E44\u0E27\u0E49</i> \u0E40\u0E1B\u0E34\u0E14 TallyNX Desk \u0E41\u0E25\u0E49\u0E27\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E48\u0E2D\u0E19\u0E04\u0E23\u0E31\u0E1A" : "\u{1F6E1}\uFE0F <b>TALLYNX DRAWDOWN HEADROOM</b>\n\n\u26A0\uFE0F <i>No synced portfolio snapshot yet.</i> Open TallyNX Desk to sync your account headroom.";
+  }
+  const lines = [
+    lang === "th" ? "\u{1F6E1}\uFE0F <b>TALLYNX \u2014 \u0E2A\u0E23\u0E38\u0E1B\u0E1E\u0E37\u0E49\u0E19\u0E17\u0E35\u0E48 Drawdown \u0E04\u0E07\u0E40\u0E2B\u0E25\u0E37\u0E2D</b>\n" : "\u{1F6E1}\uFE0F <b>TALLYNX \u2014 DRAWDOWN HEADROOM BREAKDOWN</b>\n"
+  ];
+  for (const acc of snapshot.accounts.slice(0, 5)) {
+    const dailyLim = Math.max(0.1, acc.dailyDdLimitPct || 5);
+    const overallLim = Math.max(0.1, acc.overallDdLimitPct || 10);
+    const dailyUsedRatio = Math.min(100, (acc.dailyDdPct || 0) / dailyLim * 100);
+    const overallUsedRatio = Math.min(100, (acc.overallDdPct || 0) / overallLim * 100);
+    const dailyLeftPct = Math.max(0, dailyLim - (acc.dailyDdPct || 0));
+    const overallLeftPct = Math.max(0, overallLim - (acc.overallDdPct || 0));
+    const dailyLeftUsd = Math.max(0, (acc.dailyLossLimitUsd || 0) - (acc.dailyLossUsedUsd || 0));
+    const gauge = renderAsciiRiskGauge(Math.max(dailyUsedRatio, overallUsedRatio));
+    lines.push(
+      `<b>${escapeTelegramHtml(acc.accountName)}</b>${acc.accountNumber ? ` (<code>#${escapeTelegramHtml(acc.accountNumber)}</code>)` : ""}
+<code>${gauge}</code>
+\u2022 Daily: <b>${dailyLeftPct.toFixed(2)}%</b> ${lang === "th" ? "\u0E40\u0E2B\u0E25\u0E37\u0E2D" : "left"} (${fmtUsd(dailyLeftUsd, privacyMasked)} ${lang === "th" ? "\u0E08\u0E32\u0E01\u0E07\u0E1A" : "of"} ${fmtUsd(acc.dailyLossLimitUsd, privacyMasked)})
+\u2022 Overall: <b>${overallLeftPct.toFixed(2)}%</b> ${lang === "th" ? "\u0E40\u0E2B\u0E25\u0E37\u0E2D" : "left"} (${(acc.overallDdPct || 0).toFixed(2)}% / ${overallLim.toFixed(1)}%)
+`
+    );
+  }
+  lines.push(
+    lang === "th" ? "<i>\u0E43\u0E0A\u0E49 /quickrisk &lt;\u0E22\u0E2D\u0E14\u0E40\u0E07\u0E34\u0E19&gt; &lt;SL_points&gt; \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E04\u0E33\u0E19\u0E27\u0E13\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E40\u0E0A\u0E34\u0E07\u0E04\u0E13\u0E34\u0E15\u0E28\u0E32\u0E2A\u0E15\u0E23\u0E4C</i>" : "<i>Tip: run /quickrisk &lt;balance&gt; &lt;sl_points&gt; for conservative position-sizing math.</i>"
+  );
+  return lines.join("\n");
+}
+function formatQuickRiskMessage(params) {
+  const lang = params.lang ?? "en";
+  const symbol = escapeTelegramHtml((params.symbol || "XAUUSD").toUpperCase().slice(0, 12));
+  const balance = new Decimal4(Math.max(100, Math.min(1e7, params.balanceUsd)));
+  const slPts = new Decimal4(Math.max(10, Math.min(5e4, params.slPoints)));
+  const computeScenario = (pct) => {
+    const riskUsd = balance.mul(pct).div(100);
+    const lots = Decimal4.max(new Decimal4("0.01"), riskUsd.div(slPts).toDecimalPlaces(2, Decimal4.ROUND_DOWN));
+    return { pct, riskUsd: riskUsd.toFixed(2), lots: lots.toFixed(2) };
+  };
+  const strict = computeScenario(0.25);
+  const standard = computeScenario(0.5);
+  const custom = params.riskPct && params.riskPct > 0 && params.riskPct <= 5 ? computeScenario(params.riskPct) : computeScenario(1);
+  const headroomLine = typeof params.headroomPct === "number" && Number.isFinite(params.headroomPct) ? (() => {
+    const safeCapUsd = balance.mul(Math.max(0, params.headroomPct)).div(100).mul("0.90");
+    const ceilingLots = Decimal4.max(new Decimal4("0.00"), safeCapUsd.div(slPts).toDecimalPlaces(2, Decimal4.ROUND_DOWN));
+    return lang === "th" ? `
+\u{1F6E1}\uFE0F <b>\u0E40\u0E1E\u0E14\u0E32\u0E19\u0E1B\u0E25\u0E2D\u0E14\u0E20\u0E31\u0E22\u0E15\u0E32\u0E21 Headroom (${params.headroomPct.toFixed(2)}% \xD7 90% buffer):</b> \u2264 <code>${ceilingLots.toFixed(2)} Lots</code> ($${safeCapUsd.toFixed(2)})` : `
+\u{1F6E1}\uFE0F <b>Headroom Safety Ceiling (${params.headroomPct.toFixed(2)}% \xD7 90% buffer):</b> \u2264 <code>${ceilingLots.toFixed(2)} Lots</code> ($${safeCapUsd.toFixed(2)})`;
+  })() : "";
+  return [
+    lang === "th" ? `\u26A1 <b>TALLYNX \u2014 \u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E04\u0E33\u0E19\u0E27\u0E13\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E40\u0E0A\u0E34\u0E07\u0E04\u0E13\u0E34\u0E15\u0E28\u0E32\u0E2A\u0E15\u0E23\u0E4C (${symbol})</b>` : `\u26A1 <b>TALLYNX \u2014 CONSERVATIVE RISK MATH (${symbol})</b>`,
+    "",
+    `<b>${lang === "th" ? "\u0E40\u0E07\u0E34\u0E19\u0E17\u0E38\u0E19\u0E2D\u0E49\u0E32\u0E07\u0E2D\u0E34\u0E07" : "Reference Capital"}:</b> $${balance.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} | <b>Stop-Loss:</b> ${slPts.toFixed(0)} pts`,
+    "",
+    `\u2022 <b>0.25% (${lang === "th" ? "Prop Buffer \u0E40\u0E02\u0E49\u0E21\u0E07\u0E27\u0E14" : "Strict Prop Buffer"}):</b> <code>${strict.lots} Lots</code> ($${strict.riskUsd} max loss)`,
+    `\u2022 <b>0.50% (${lang === "th" ? "\u0E21\u0E32\u0E15\u0E23\u0E10\u0E32\u0E19\u0E2A\u0E32\u0E22\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19" : "Conservative Prop"}):</b> <code>${standard.lots} Lots</code> ($${standard.riskUsd} max loss)`,
+    `\u2022 <b>${custom.pct.toFixed(2)}% (${lang === "th" ? "\u0E40\u0E1E\u0E14\u0E32\u0E19\u0E15\u0E48\u0E2D\u0E44\u0E2D\u0E40\u0E14\u0E35\u0E22" : "Reference Cap"}):</b> <code>${custom.lots} Lots</code> ($${custom.riskUsd} max loss)${headroomLine}`,
+    "",
+    lang === "th" ? "<i>\u0E2A\u0E39\u0E15\u0E23\u0E04\u0E13\u0E34\u0E15\u0E28\u0E32\u0E2A\u0E15\u0E23\u0E4C\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E04\u0E27\u0E1A\u0E04\u0E38\u0E21\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19 (\u0E2A\u0E21\u0E21\u0E15\u0E34 $1/point/lot) \u2014 \u0E44\u0E21\u0E48\u0E43\u0E0A\u0E48\u0E04\u0E33\u0E41\u0E19\u0E30\u0E19\u0E33\u0E01\u0E32\u0E23\u0E25\u0E07\u0E17\u0E38\u0E19\u0E2B\u0E23\u0E37\u0E2D\u0E2A\u0E31\u0E0D\u0E0D\u0E32\u0E13\u0E0B\u0E37\u0E49\u0E2D\u0E02\u0E32\u0E22</i>" : "<i>Educational risk-sizing math only ($1/point/lot reference) \u2014 not financial advice or a trade signal.</i>"
+  ].join("\n");
+}
+function formatMacroNewsMessage(options = {}) {
+  const lang = options.lang ?? "en";
+  const nowMs = options.nowMs ?? Date.now();
+  const schedule = options.schedule ?? DEFAULT_US_MACRO_SCHEDULE;
+  const reading = evaluateNewsBlackoutWindow(nowMs, options.firmId, schedule);
+  const statusHeader = reading.status === "BLACKOUT" ? lang === "th" ? "\u{1F6A8} <b>NEWS BLACKOUT: \u0E01\u0E33\u0E25\u0E31\u0E07\u0E2D\u0E22\u0E39\u0E48\u0E43\u0E19\u0E0A\u0E48\u0E27\u0E07\u0E2B\u0E49\u0E32\u0E21/\u0E40\u0E1D\u0E49\u0E32\u0E23\u0E30\u0E27\u0E31\u0E07\u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07</b>" : "\u{1F6A8} <b>RED-FOLDER NEWS BLACKOUT: ACTIVE</b>" : reading.status === "APPROACHING" ? lang === "th" ? "\u26A0\uFE0F <b>\u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07\u0E43\u0E01\u0E25\u0E49\u0E1B\u0E23\u0E30\u0E01\u0E32\u0E28 (APPROACHING)</b>" : "\u26A0\uFE0F <b>HIGH-IMPACT NEWS APPROACHING</b>" : lang === "th" ? "\u{1F7E2} <b>ECONOMIC RADAR \u2014 \u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E40\u0E02\u0E49\u0E32\u0E0A\u0E48\u0E27\u0E07 Blackout</b>" : "\u{1F7E2} <b>ECONOMIC RADAR \u2014 CLEAR</b>";
+  const upcoming = schedule.filter((ev) => ev.timestampMs >= nowMs - 30 * 6e4).slice(0, 4);
+  const lines = [
+    `\u{1F4C5} ${statusHeader}`,
+    "",
+    reading.eventName ? `<b>${lang === "th" ? "\u0E02\u0E48\u0E32\u0E27\u0E16\u0E31\u0E14\u0E44\u0E1B" : "Next Catalyst"}:</b> ${escapeTelegramHtml(lang === "th" ? reading.eventNameTh ?? reading.eventName : reading.eventName)}` + (reading.minutesUntil !== null ? ` (${reading.minutesUntil <= 0 ? lang === "th" ? "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E1B\u0E23\u0E30\u0E01\u0E32\u0E28" : "in progress" : `${Math.ceil(reading.minutesUntil)}m`})` : "") : "",
+    `<i>${escapeTelegramHtml(lang === "th" ? reading.ruleSummaryTh : reading.ruleSummaryEn)}</i>`,
+    "",
+    `<b>${lang === "th" ? "\u0E1B\u0E0F\u0E34\u0E17\u0E34\u0E19\u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07\u0E2A\u0E2B\u0E23\u0E31\u0E10\u0E2F \u0E16\u0E31\u0E14\u0E44\u0E1B (DST-Aware):" : "Upcoming US Macro Catalysts (DST-Aware):"}</b>`
+  ].filter(Boolean);
+  if (upcoming.length === 0) {
+    lines.push(
+      lang === "th" ? "\u2022 \u{1F7E2} <i>\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E02\u0E48\u0E32\u0E27 CPI/FOMC \u0E43\u0E19\u0E0A\u0E48\u0E27\u0E07\u0E16\u0E31\u0E14\u0E44\u0E1B (\u0E23\u0E30\u0E1A\u0E1A\u0E15\u0E34\u0E14\u0E15\u0E32\u0E21 NFP &amp; Jobless Claims \u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E17\u0E38\u0E01\u0E2A\u0E31\u0E1B\u0E14\u0E32\u0E2B\u0E4C)</i>" : "\u2022 \u{1F7E2} <i>No dated CPI/FOMC events remaining in window (recurring NFP &amp; Jobless Claims tracked automatically).</i>"
+    );
+  } else {
+    for (const ev of upcoming) {
+      const name = escapeTelegramHtml(lang === "th" ? ev.nameTh ?? ev.name : ev.name);
+      lines.push(`\u2022 \u{1F534} <b>${name}</b>
+  \u23F0 <code>${formatUtcAndBkk(ev.timestampMs)}</code>`);
+    }
+  }
+  lines.push(
+    "",
+    lang === "th" ? "<i>TallyNX Desk \xB7 \u0E23\u0E30\u0E1A\u0E1A\u0E0A\u0E48\u0E27\u0E22\u0E40\u0E1D\u0E49\u0E32\u0E23\u0E30\u0E27\u0E31\u0E07\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27 \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E04\u0E27\u0E1A\u0E04\u0E38\u0E21\u0E2A\u0E40\u0E1B\u0E23\u0E14\u0E2B\u0E23\u0E37\u0E2D slippage \u0E02\u0E2D\u0E07\u0E42\u0E1A\u0E23\u0E01\u0E40\u0E01\u0E2D\u0E23\u0E4C</i>" : "<i>TallyNX Desk \xB7 News risk monitor only; always verify your firm\u2019s official rulebook.</i>"
+  );
+  return lines.join("\n");
+}
+function formatPropRulesMessage(firmQuery, lang = "en") {
+  const matched = firmQuery ? findMatchingPropFirm(firmQuery) : void 0;
+  if (matched) {
+    return [
+      `\u{1F4D1} <b>${escapeTelegramHtml(matched.name)} \u2014 ${lang === "th" ? "\u0E2A\u0E23\u0E38\u0E1B\u0E01\u0E0E\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19" : "PROP RULE MATRIX"}</b>`,
+      "",
+      `\u2022 <b>Daily Loss:</b> ${escapeTelegramHtml(matched.dailyLossLimitText)}`,
+      `\u2022 <b>Max Drawdown:</b> ${escapeTelegramHtml(matched.maxDrawdownText)}`,
+      `\u2022 <b>Consistency:</b> ${escapeTelegramHtml(matched.consistencyRuleText)}`,
+      `\u2022 <b>News Trading:</b> ${escapeTelegramHtml(matched.newsTradingText)}`,
+      `\u2022 <b>VPS Policy:</b> ${escapeTelegramHtml(matched.vpsPolicySummary)}`,
+      "",
+      `\u26A0\uFE0F <i>${escapeTelegramHtml(matched.redMustReadWarning)}</i>`,
+      `\u{1F449} <a href="${escapeTelegramHtml(matched.rulesUrl)}">${lang === "th" ? "\u0E2D\u0E48\u0E32\u0E19\u0E01\u0E0E\u0E17\u0E32\u0E07\u0E01\u0E32\u0E23" : "Official Rulebook"}</a>`
+    ].join("\n");
+  }
+  const topFirms = PROP_FIRM_CATALOG.slice(0, 5);
+  const rows = topFirms.map(
+    (f) => `\u2022 <b>${escapeTelegramHtml(f.shortName)}</b> \u2014 Daily: ${escapeTelegramHtml(f.dailyLossLimitText)} | Max: ${escapeTelegramHtml(f.maxDrawdownText)}`
+  );
+  return [
+    lang === "th" ? "\u{1F4D1} <b>TALLYNX \u2014 \u0E15\u0E32\u0E23\u0E32\u0E07\u0E01\u0E0E\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19 (Prop Firm Matrix)</b>" : "\u{1F4D1} <b>TALLYNX \u2014 PROP FIRM RULE MATRIX</b>",
+    "",
+    ...rows,
+    "",
+    lang === "th" ? "\u{1F4A1} \u0E1E\u0E34\u0E21\u0E1E\u0E4C <code>/rules ftmo</code> \u0E2B\u0E23\u0E37\u0E2D <code>/rules fundednext</code> \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E14\u0E39\u0E23\u0E32\u0E22\u0E25\u0E30\u0E40\u0E2D\u0E35\u0E22\u0E14\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19" : "\u{1F4A1} Type <code>/rules ftmo</code> or <code>/rules fundednext</code> for a specific firm breakdown."
+  ].join("\n");
+}
+function formatMorningBriefingMessage(snapshot, options = {}) {
+  const lang = options.lang ?? snapshot?.lang ?? "en";
+  const nowMs = options.nowMs ?? Date.now();
+  const deskUrl = (options.deskUrl || DEFAULT_DESK_APP_URL).replace(/\/+$/, "");
+  const privacyMasked = Boolean(snapshot?.privacyMasked);
+  const acc = selectTargetAccount(snapshot);
+  const newsReading = evaluateNewsBlackoutWindow(nowMs, acc?.firmId, DEFAULT_US_MACRO_SCHEDULE);
+  const dateHeader = new Date(nowMs).toUTCString().slice(0, 16);
+  const lines = [
+    lang === "th" ? "\u{1F305} <b>TALLYNX \u2014 \u0E2A\u0E23\u0E38\u0E1B\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E01\u0E48\u0E2D\u0E19\u0E40\u0E1B\u0E34\u0E14\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19 (MORNING BRIEFING)</b>" : "\u{1F305} <b>TALLYNX \u2014 DAILY PRE-SESSION RISK BRIEFING</b>",
+    `\u{1F4C5} <i>${escapeTelegramHtml(dateHeader)} \xB7 Non-Custodial Risk Desk</i>`,
+    "",
+    `\u{1F4CA} <b>${lang === "th" ? "\u0E04\u0E27\u0E32\u0E21\u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E1E\u0E2D\u0E23\u0E4C\u0E15" : "PORTFOLIO READINESS"}:</b>`
+  ];
+  if (!acc) {
+    lines.push(
+      lang === "th" ? "\u2022 <i>\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E08\u0E32\u0E01 TallyNX Desk \u2014 \u0E40\u0E1B\u0E34\u0E14 Desk \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E0B\u0E34\u0E07\u0E01\u0E4C HUD</i>" : "\u2022 <i>No portfolio snapshot synced yet \u2014 open TallyNX Desk to sync your HUD.</i>"
+    );
+  } else {
+    const dailyLim = Math.max(0.1, acc.dailyDdLimitPct || 5);
+    const dailyUsedRatio = Math.min(100, (acc.dailyDdPct || 0) / dailyLim * 100);
+    lines.push(
+      `\u2022 <b>${escapeTelegramHtml(acc.accountName)}</b>: ${fmtUsd(acc.balanceUsd, privacyMasked)} / Eq ${fmtUsd(acc.equityUsd, privacyMasked)}`,
+      `\u2022 <b>Daily Risk Gauge:</b> <code>${renderAsciiRiskGauge(dailyUsedRatio)}</code>`
+    );
+  }
+  lines.push(
+    "",
+    `\u{1F4F0} <b>${lang === "th" ? "\u0E40\u0E23\u0E14\u0E32\u0E23\u0E4C\u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07\u0E27\u0E31\u0E19\u0E19\u0E35\u0E49" : "MACRO NEWS RADAR"}:</b>`,
+    newsReading.eventName ? `\u2022 <b>${escapeTelegramHtml(lang === "th" ? newsReading.eventNameTh ?? newsReading.eventName : newsReading.eventName)}</b> \u2014 ${newsReading.status}` + (newsReading.eventAtMs ? ` (<code>${formatUtcAndBkk(newsReading.eventAtMs)}</code>)` : "") : lang === "th" ? "\u2022 \u{1F7E2} \u0E44\u0E21\u0E48\u0E21\u0E35\u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07\u0E43\u0E01\u0E25\u0E49\u0E40\u0E02\u0E49\u0E32\u0E21\u0E32\u0E43\u0E19\u0E23\u0E2D\u0E1A\u0E19\u0E35\u0E49" : "\u2022 \u{1F7E2} No imminent red-folder catalyst detected.",
+    "",
+    `\u2705 <b>${lang === "th" ? "\u0E40\u0E0A\u0E47\u0E01\u0E25\u0E34\u0E2A\u0E15\u0E4C\u0E27\u0E34\u0E19\u0E31\u0E22\u0E01\u0E48\u0E2D\u0E19\u0E01\u0E14\u0E2D\u0E2D\u0E40\u0E14\u0E2D\u0E23\u0E4C" : "PRE-TRADE 12-GATE CHECKLIST"}:</b>`,
+    lang === "th" ? "\u2022 \u0E15\u0E23\u0E27\u0E08 Daily Loss Headroom \u0E41\u0E25\u0E30\u0E01\u0E33\u0E2B\u0E19\u0E14 SL \u0E0A\u0E31\u0E14\u0E40\u0E08\u0E19\u0E01\u0E48\u0E2D\u0E19\u0E40\u0E1B\u0E34\u0E14\u0E44\u0E21\u0E49\n\u2022 \u0E2B\u0E25\u0E35\u0E01\u0E40\u0E25\u0E35\u0E48\u0E22\u0E07\u0E0A\u0E48\u0E27\u0E07 News Blackout \u0E15\u0E32\u0E21\u0E01\u0E0E\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19\n\u2022 \u0E15\u0E31\u0E49\u0E07 Cooldown \u0E17\u0E31\u0E19\u0E17\u0E35\u0E2B\u0E32\u0E01\u0E02\u0E32\u0E14\u0E17\u0E38\u0E19\u0E15\u0E34\u0E14\u0E01\u0E31\u0E19 2 \u0E44\u0E21\u0E49" : "\u2022 Confirm Daily Loss Headroom and fixed Stop-Loss before entry\n\u2022 Respect prop-firm news blackout windows\n\u2022 Trigger a 15m Discipline Cooldown after 2 consecutive losses",
+    "",
+    `\u{1F449} <a href="${escapeTelegramHtml(deskUrl)}">${lang === "th" ? "\u0E40\u0E1B\u0E34\u0E14 TallyNX Desk" : "Open TallyNX Desk"}</a>`
+  );
+  return lines.join("\n");
+}
+function formatCooldownCardMessage(minutes, lang = "en", deskUrl = DEFAULT_DESK_APP_URL) {
+  const safeMin = Math.max(5, Math.min(240, Math.round(minutes || 15)));
+  const cleanUrl = deskUrl.replace(/\/+$/, "");
+  const link = `${cleanUrl}/?cooldown_minutes=${safeMin}`;
+  return lang === "th" ? `\u{1F512} <b>TALLYNX \u2014 \u0E42\u0E2B\u0E21\u0E14\u0E1E\u0E31\u0E01\u0E27\u0E34\u0E19\u0E31\u0E22\u0E01\u0E32\u0E23\u0E40\u0E17\u0E23\u0E14 (${safeMin} \u0E19\u0E32\u0E17\u0E35)</b>
+
+\u0E2B\u0E22\u0E38\u0E14\u0E1E\u0E31\u0E01\u0E08\u0E32\u0E01\u0E01\u0E23\u0E32\u0E1F\u0E0A\u0E31\u0E48\u0E27\u0E04\u0E23\u0E32\u0E27\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1B\u0E49\u0E2D\u0E07\u0E01\u0E31\u0E19 Revenge Trading \u0E41\u0E25\u0E30\u0E23\u0E31\u0E01\u0E29\u0E32\u0E40\u0E1E\u0E14\u0E32\u0E19 Daily Drawdown
+
+\u{1F449} <a href="${escapeTelegramHtml(link)}">\u0E01\u0E14\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E40\u0E23\u0E34\u0E48\u0E21\u0E19\u0E31\u0E1A\u0E16\u0E2D\u0E22\u0E2B\u0E25\u0E31\u0E07 ${safeMin} \u0E19\u0E32\u0E17\u0E35\u0E43\u0E19 TallyNX Desk</a>
+
+<i>TallyNX Desk \u0E40\u0E1B\u0E47\u0E19\u0E23\u0E30\u0E1A\u0E1A Non-Custodial \u2014 \u0E44\u0E21\u0E48\u0E1B\u0E34\u0E14\u0E2B\u0E23\u0E37\u0E2D\u0E2A\u0E48\u0E07\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E40\u0E17\u0E23\u0E14\u0E41\u0E17\u0E19\u0E04\u0E38\u0E13</i>` : `\u{1F512} <b>TALLYNX \u2014 DISCIPLINE COOLDOWN (${safeMin} MIN)</b>
+
+Step away from charts to prevent revenge trading and protect your daily drawdown buffer.
+
+\u{1F449} <a href="${escapeTelegramHtml(link)}">Activate ${safeMin}m Cooldown Timer in TallyNX Desk</a>
+
+<i>Non-custodial discipline tool \u2014 TallyNX never executes or closes broker orders automatically.</i>`;
+}
+function formatGodtierHelpMessage(lang = "en") {
+  if (lang === "th") {
+    return [
+      "\u{1F916} <b>TALLYNX GOD-TIER TELEGRAM ASSISTANT</b>",
+      "",
+      "<b>\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E41\u0E25\u0E30\u0E20\u0E32\u0E29\u0E32\u0E18\u0E23\u0E23\u0E21\u0E0A\u0E32\u0E15\u0E34\u0E17\u0E35\u0E48\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A:</b>",
+      '\u{1F4CA} <b>/status</b> (\u0E2B\u0E23\u0E37\u0E2D\u0E1E\u0E34\u0E21\u0E1E\u0E4C <i>"\u0E40\u0E0A\u0E47\u0E01\u0E1E\u0E2D\u0E23\u0E4C\u0E15"</i>) \u2014 \u0E14\u0E39 Live HUD, ASCII Risk Gauge \u0E41\u0E25\u0E30 Sparkline',
+      '\u{1F305} <b>/briefing</b> (\u0E2B\u0E23\u0E37\u0E2D <i>"\u0E2A\u0E23\u0E38\u0E1B\u0E40\u0E0A\u0E49\u0E32"</i>) \u2014 \u0E2A\u0E23\u0E38\u0E1B\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E01\u0E48\u0E2D\u0E19\u0E40\u0E1B\u0E34\u0E14\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19 + \u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07',
+      '\u{1F6E1}\uFE0F <b>/dd</b> (\u0E2B\u0E23\u0E37\u0E2D <i>"\u0E40\u0E2B\u0E25\u0E37\u0E2D drawdown \u0E40\u0E17\u0E48\u0E32\u0E44\u0E2B\u0E23\u0E48"</i>) \u2014 \u0E40\u0E0A\u0E47\u0E01\u0E1E\u0E37\u0E49\u0E19\u0E17\u0E35\u0E48 Daily &amp; Overall DD \u0E04\u0E07\u0E40\u0E2B\u0E25\u0E37\u0E2D',
+      "\u26A1 <b>/quickrisk 100000 200</b> \u2014 \u0E04\u0E33\u0E19\u0E27\u0E13\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E41\u0E25\u0E30 Lot \u0E40\u0E0A\u0E34\u0E07\u0E04\u0E13\u0E34\u0E15\u0E28\u0E32\u0E2A\u0E15\u0E23\u0E4C (0.25% / 0.5% / 1%)",
+      '\u{1F4F0} <b>/news</b> (\u0E2B\u0E23\u0E37\u0E2D <i>"\u0E02\u0E48\u0E32\u0E27\u0E27\u0E31\u0E19\u0E19\u0E35\u0E49"</i>) \u2014 \u0E40\u0E23\u0E14\u0E32\u0E23\u0E4C\u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07 US Macro (UTC + \u0E40\u0E27\u0E25\u0E32\u0E44\u0E17\u0E22)',
+      '\u{1F4D1} <b>/rules ftmo</b> (\u0E2B\u0E23\u0E37\u0E2D <i>"\u0E01\u0E0E\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19"</i>) \u2014 \u0E2A\u0E23\u0E38\u0E1B\u0E01\u0E0E Prop Firm \u0E22\u0E2D\u0E14\u0E19\u0E34\u0E22\u0E21',
+      "\u{1F512} <b>/cooldown 15</b> \u2014 \u0E40\u0E1B\u0E34\u0E14\u0E25\u0E34\u0E07\u0E01\u0E4C\u0E25\u0E47\u0E2D\u0E01\u0E1E\u0E31\u0E01\u0E40\u0E17\u0E23\u0E14 15 \u0E19\u0E32\u0E17\u0E35\u0E43\u0E19 Desk",
+      "\u2753 <b>/help</b> \u2014 \u0E41\u0E2A\u0E14\u0E07\u0E04\u0E39\u0E48\u0E21\u0E37\u0E2D\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E19\u0E35\u0E49",
+      "",
+      '\u{1F9E0} <b>\u0E16\u0E32\u0E21\u0E04\u0E33\u0E16\u0E32\u0E21\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E44\u0E14\u0E49\u0E17\u0E31\u0E19\u0E17\u0E35:</b> \u0E40\u0E0A\u0E48\u0E19 <i>"\u0E2D\u0E18\u0E34\u0E1A\u0E32\u0E22\u0E01\u0E0E\u0E02\u0E48\u0E32\u0E27 FTMO"</i> \u0E2B\u0E23\u0E37\u0E2D <i>"\u0E27\u0E34\u0E18\u0E35\u0E04\u0E38\u0E21 Drawdown 4%"</i>',
+      "<i>(\u0E0B\u0E2D\u0E1F\u0E15\u0E4C\u0E41\u0E27\u0E23\u0E4C\u0E27\u0E34\u0E19\u0E31\u0E22\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07 Non-Custodial \u2014 \u0E44\u0E21\u0E48\u0E43\u0E2B\u0E49\u0E2A\u0E31\u0E0D\u0E0D\u0E32\u0E13\u0E0B\u0E37\u0E49\u0E2D\u0E02\u0E32\u0E22)</i>"
+    ].join("\n");
+  }
+  return [
+    "\u{1F916} <b>TALLYNX GOD-TIER TELEGRAM ASSISTANT</b>",
+    "",
+    "<b>Available Commands &amp; Natural Language Intents:</b>",
+    '\u{1F4CA} <b>/status</b> (or <i>"check portfolio"</i>) \u2014 Live HUD, ASCII Risk Gauge &amp; Sparkline',
+    "\u{1F305} <b>/briefing</b> \u2014 Pre-session Daily Risk Briefing &amp; Macro Catalysts",
+    '\u{1F6E1}\uFE0F <b>/dd</b> (or <i>"drawdown headroom"</i>) \u2014 Daily &amp; Overall DD buffer breakdown',
+    "\u26A1 <b>/quickrisk 100000 200</b> \u2014 Conservative 0.25% / 0.5% / 1% risk-sizing math",
+    '\u{1F4F0} <b>/news</b> (or <i>"red folder news"</i>) \u2014 DST-aware US Macro News Blackout Radar',
+    "\u{1F4D1} <b>/rules ftmo</b> \u2014 Prop firm challenge rulebook summary",
+    "\u{1F512} <b>/cooldown 15</b> \u2014 Launch a 15-minute Discipline Cooldown in TallyNX Desk",
+    "\u2753 <b>/help</b> \u2014 Display this guide",
+    "",
+    "\u{1F9E0} <b>AI Risk Brain:</b> Ask any risk or prop-rule question in English or Thai.",
+    "<i>(Non-custodial risk discipline software \u2014 zero buy/sell trade signals)</i>"
+  ].join("\n");
+}
+function parseTelegramCommandOrIntent(rawText, callbackData) {
+  if (callbackData) {
+    const cb = callbackData.trim();
+    if (cb === "btn:status") return { kind: "status" };
+    if (cb === "btn:briefing") return { kind: "briefing" };
+    if (cb === "btn:dd") return { kind: "dd" };
+    if (cb === "btn:news") return { kind: "news" };
+    if (cb === "btn:rules") return { kind: "rules" };
+    if (cb === "btn:help") return { kind: "help" };
+    if (cb === "btn:ai_prompt") return { kind: "ai_prompt" };
+    if (cb === "btn:cooldown") return { kind: "cooldown", minutes: 15 };
+    if (cb.startsWith("btn:switch:")) {
+      return { kind: "switch", portId: cb.slice("btn:switch:".length).trim() };
+    }
+    if (cb.startsWith("btn:calc_lot:")) {
+      const symbol = cb.slice("btn:calc_lot:".length).trim() || "XAUUSD";
+      return { kind: "quickrisk", symbol };
+    }
+  }
+  const text = rawText.trim();
+  if (!text) return { kind: "help" };
+  const tokens = text.split(/\s+/);
+  const firstRaw = tokens[0] ?? "";
+  const cmd = firstRaw.startsWith("/") ? firstRaw.split("@")[0].toLowerCase() : "";
+  if (cmd === "/start") return { kind: "start" };
+  if (cmd === "/help") return { kind: "help" };
+  if (cmd === "/status") return { kind: "status", portId: tokens[1] };
+  if (cmd === "/briefing") return { kind: "briefing" };
+  if (cmd === "/dd" || cmd === "/headroom") return { kind: "dd" };
+  if (cmd === "/news") return { kind: "news" };
+  if (cmd === "/rules") return { kind: "rules", firmQuery: tokens.slice(1).join(" ").trim() || void 0 };
+  if (cmd === "/cooldown") {
+    const mins = Number(tokens[1]);
+    return { kind: "cooldown", minutes: Number.isFinite(mins) && mins > 0 ? mins : 15 };
+  }
+  if (cmd === "/quickrisk" || cmd === "/risk" || cmd === "/lot") {
+    const args = tokens.slice(1);
+    const maybeSymbol = args[0] && /^[A-Za-z]{3,10}$/.test(args[0]) ? args[0].toUpperCase() : void 0;
+    const nums = (maybeSymbol ? args.slice(1) : args).map((n) => Number(n.replace(/[,$%]/g, ""))).filter(Number.isFinite);
+    return {
+      kind: "quickrisk",
+      symbol: maybeSymbol,
+      balance: nums[0],
+      slPoints: nums[1],
+      riskPct: nums[2]
+    };
+  }
+  const lower = text.toLowerCase();
+  if (/(เช็กพอร์ต|เช็คพอร์ต|ดูพอร์ต|สถานะพอร์ต|check portfolio|my status|live hud)/i.test(lower)) {
+    return { kind: "status" };
+  }
+  if (/(สรุปเช้า|morning briefing|daily briefing|pre-session)/i.test(lower)) {
+    return { kind: "briefing" };
+  }
+  if (/(เหลือ\s*drawdown|พื้นที่\s*dd|headroom|drawdown buffer|เหลือ\s*dd)/i.test(lower)) {
+    return { kind: "dd" };
+  }
+  if (/(ข่าววันนี้|ข่าวแดง|news blackout|red-folder|fomc|cpi|nfp\s+today|ปฏิทินข่าว)/i.test(lower)) {
+    return { kind: "news" };
+  }
+  if (/(กฎกองทุน|กฎ\s*prop|prop\s*rules|rule matrix|กฎ\s*(ftmo|fundednext|alpha|the5ers|fundingpips))/i.test(lower)) {
+    const firmMatch = lower.match(/(ftmo|fundednext|alpha\s*capital|the5ers|fundingpips|topstep|apex)/i);
+    return { kind: "rules", firmQuery: firmMatch?.[1] };
+  }
+  if (/(พักเทรด|cooldown|ล็อกพัก)/i.test(lower)) {
+    const minsMatch = lower.match(/(\d{1,3})/);
+    return { kind: "cooldown", minutes: minsMatch ? Number(minsMatch[1]) : 15 };
+  }
+  return { kind: "ai_question", text };
+}
+
 // server/alerts/telegramRouter.ts
+var TRADE_SIGNAL_REFUSAL_RE = /(\b(buy|sell|long|short|entry|signal|tp\d?|take\s*profit|stop\s*loss\s*price|price\s*target|should\s+i\s+(buy|sell)|guarantee|guaranteed?\s+(profit|pass))\b|ซื้อดีไหม|ขายดีไหม|เข้าบาย|เข้าเซล|ขอซิก|ซิกแนล|จุดเข้า|(?:กำไร|ผ่าน|รวย)\s*แน่นอน)/i;
+var SNAPSHOT_TTL_SEC = 24 * 60 * 60;
+var MAX_LOCAL_SNAPSHOTS = 1024;
+var MAX_SEEN_UPDATES = 2048;
+var MAX_DAILY_AI_PER_CHAT = 20;
 function getClientIp(req) {
   const fwd = req.headers["x-forwarded-for"];
   if (typeof fwd === "string" && fwd.trim()) {
@@ -4546,11 +5366,22 @@ function getClientIp(req) {
 function hashKey(value) {
   return crypto2.createHash("sha256").update(value).digest("hex").slice(0, 16);
 }
+function safeEqual(a, b) {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto2.timingSafeEqual(bufA, bufB);
+}
 function sanitizeAlertText(raw) {
   if (typeof raw !== "string") return null;
   const cleaned = raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "").trim();
   if (!cleaned) return null;
-  return cleaned.slice(0, TELEGRAM_MAX_TEXT_LENGTH);
+  return cleaned.slice(0, TELEGRAM_MAX_TEXT_LENGTH * 2);
+}
+function detectLanguage(text, langCode, fallback = "en") {
+  if (/[\u0E00-\u0E7F]/.test(text)) return "th";
+  if (langCode && langCode.toLowerCase().startsWith("th")) return "th";
+  return fallback;
 }
 function classifyTelegramFailure(status, description) {
   const lower = description.toLowerCase();
@@ -4568,100 +5399,259 @@ function classifyTelegramFailure(status, description) {
   }
   return { code: "TELEGRAM_API_ERROR", message: description || `Telegram returned HTTP ${status}.` };
 }
-async function sendTelegramMessage(botToken, chatId, text, fetchImpl) {
-  const endpoint = `https://api.telegram.org/bot${botToken}/sendMessage`;
+function sanitizeAccountSnapshot(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw;
+  const portId = typeof obj.portId === "string" && obj.portId.trim() ? obj.portId.trim().slice(0, 64) : "";
+  const accountName = typeof obj.accountName === "string" && obj.accountName.trim() ? obj.accountName.trim().slice(0, 80) : portId;
+  if (!portId) return null;
+  const num = (v, fb = 0) => typeof v === "number" && Number.isFinite(v) ? v : fb;
+  const provider = obj.provider === "LIVE_BRIDGE" || obj.provider === "FUNDEDNEXT_MCP" ? obj.provider : "NONE";
+  const sparkRaw = Array.isArray(obj.sparklineValues) ? obj.sparklineValues.filter((v) => typeof v === "number" && Number.isFinite(v)).slice(-16) : void 0;
+  return {
+    portId,
+    accountName,
+    accountNumber: typeof obj.accountNumber === "string" ? obj.accountNumber.trim().slice(0, 32) : void 0,
+    brokerName: typeof obj.brokerName === "string" ? obj.brokerName.trim().slice(0, 48) : void 0,
+    firmId: typeof obj.firmId === "string" ? obj.firmId.trim().slice(0, 32) : void 0,
+    balanceUsd: num(obj.balanceUsd),
+    equityUsd: num(obj.equityUsd, num(obj.balanceUsd)),
+    floatingPnlUsd: num(obj.floatingPnlUsd),
+    dailyDdPct: Math.max(0, Math.min(100, num(obj.dailyDdPct))),
+    dailyDdLimitPct: Math.max(0.5, Math.min(100, num(obj.dailyDdLimitPct, 5))),
+    overallDdPct: Math.max(0, Math.min(100, num(obj.overallDdPct))),
+    overallDdLimitPct: Math.max(1, Math.min(100, num(obj.overallDdLimitPct, 10))),
+    dailyLossUsedUsd: Math.max(0, num(obj.dailyLossUsedUsd)),
+    dailyLossLimitUsd: Math.max(1, num(obj.dailyLossLimitUsd, 500)),
+    provider,
+    connected: Boolean(obj.connected),
+    reconnectRequired: Boolean(obj.reconnectRequired),
+    lastSyncAtMs: typeof obj.lastSyncAtMs === "number" && Number.isFinite(obj.lastSyncAtMs) ? obj.lastSyncAtMs : null,
+    sparklineValues: sparkRaw && sparkRaw.length >= 2 ? sparkRaw : void 0,
+    activeAlertsCount: Math.max(0, Math.min(99, Math.round(num(obj.activeAlertsCount))))
+  };
+}
+function sanitizeDeskSnapshot(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw;
+  const accountsRaw = Array.isArray(obj.accounts) ? obj.accounts : [];
+  const accounts = accountsRaw.slice(0, 8).map(sanitizeAccountSnapshot).filter((a) => a !== null);
+  if (accounts.length === 0) return null;
+  const activePortId = typeof obj.activePortId === "string" && accounts.some((a) => a.portId === obj.activePortId) ? obj.activePortId : accounts[0].portId;
+  return {
+    accounts,
+    activePortId,
+    lang: obj.lang === "th" ? "th" : "en",
+    privacyMasked: Boolean(obj.privacyMasked),
+    updatedAtMs: Date.now()
+  };
+}
+function isValidInlineKeyboard(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const rows = raw.inline_keyboard;
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > 8) return false;
+  return rows.every(
+    (row) => Array.isArray(row) && row.length > 0 && row.length <= 4 && row.every((btn) => btn && typeof btn === "object" && typeof btn.text === "string")
+  );
+}
+async function callTelegramApi(botToken, method, payload, fetchImpl, timeoutMs = 8e3) {
+  const endpoint = `https://api.telegram.org/bot${botToken}/${method}`;
   try {
     const response = await fetchImpl(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        disable_web_page_preview: true
-      }),
+      method: payload ? "POST" : "GET",
+      headers: payload ? { "Content-Type": "application/json" } : void 0,
+      body: payload ? JSON.stringify(payload) : void 0,
       redirect: "error",
-      signal: AbortSignal.timeout(8e3)
+      signal: AbortSignal.timeout(timeoutMs)
     });
-    const payload = await response.json().catch(() => null);
-    if (response.ok && payload?.ok) {
-      return {
-        ok: true,
-        status: 200,
-        messageId: typeof payload.result?.message_id === "number" ? payload.result.message_id : void 0
-      };
-    }
-    const classified = classifyTelegramFailure(response.status, String(payload?.description ?? ""));
-    return {
-      ok: false,
-      status: response.status >= 400 && response.status < 500 ? response.status : 502,
-      errorCode: classified.code,
-      errorMessage: classified.message
-    };
+    const data = await response.json().catch(() => null);
+    return { status: response.status, data };
   } catch (err) {
     const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     return {
-      ok: false,
       status: 504,
-      errorCode: isTimeout ? "TELEGRAM_TIMEOUT" : "TELEGRAM_NETWORK_ERROR",
-      errorMessage: isTimeout ? "Telegram API request timed out." : "Could not reach Telegram Bot API."
+      data: null,
+      networkError: isTimeout ? "Telegram API request timed out." : "Could not reach Telegram Bot API."
     };
   }
+}
+async function sendTelegramMessage(botToken, chatId, text, fetchImpl, options = {}) {
+  const payload = {
+    chat_id: chatId,
+    text,
+    disable_web_page_preview: true
+  };
+  if (options.parseMode === "HTML") payload.parse_mode = "HTML";
+  if (options.replyMarkup) payload.reply_markup = options.replyMarkup;
+  const { status, data, networkError } = await callTelegramApi(botToken, "sendMessage", payload, fetchImpl);
+  if (networkError) {
+    return {
+      ok: false,
+      status,
+      errorCode: networkError.includes("timed out") ? "TELEGRAM_TIMEOUT" : "TELEGRAM_NETWORK_ERROR",
+      errorMessage: networkError
+    };
+  }
+  if (status >= 200 && status < 300 && data?.ok) {
+    const result = data.result;
+    return {
+      ok: true,
+      status: 200,
+      messageId: typeof result?.message_id === "number" ? result.message_id : void 0
+    };
+  }
+  const classified = classifyTelegramFailure(status, String(data?.description ?? ""));
+  return {
+    ok: false,
+    status: status >= 400 && status < 500 ? status : 502,
+    errorCode: classified.code,
+    errorMessage: classified.message
+  };
 }
 function createTelegramAlertsRouter(options = {}) {
   const router = express5.Router();
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const env = options.env ?? process.env;
+  const deskUrl = (env.TELEGRAM_DESK_URL || DEFAULT_DESK_APP_URL).replace(/\/+$/, "");
+  const processWebhookHmacKey = env.TELEGRAM_WEBHOOK_SECRET || env.TALLYNX_SSO_SECRET || crypto2.randomBytes(24).toString("hex");
+  const redisUrl = (env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL || "").trim().replace(/\/+$/, "");
+  const redisToken = (env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN || "").trim();
+  const hasRedis = Boolean(redisUrl && redisToken);
+  const localSnapshots = /* @__PURE__ */ new Map();
+  const seenUpdateIds = /* @__PURE__ */ new Map();
+  const aiDailyQuota = /* @__PURE__ */ new Map();
+  const byokWebhooks = /* @__PURE__ */ new Map();
+  async function saveSnapshot(chatId, snapshot) {
+    const key = `tallynx:tg:snap:${hashKey(chatId)}`;
+    localSnapshots.set(key, snapshot);
+    if (localSnapshots.size > MAX_LOCAL_SNAPSHOTS) {
+      const oldest = localSnapshots.keys().next().value;
+      if (oldest) localSnapshots.delete(oldest);
+    }
+    if (hasRedis) {
+      try {
+        const resp = await fetchImpl(`${redisUrl}/set/${encodeURIComponent(key)}?EX=${SNAPSHOT_TTL_SEC}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${redisToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(snapshot),
+          redirect: "error",
+          signal: AbortSignal.timeout(3e3)
+        });
+        if (resp.ok) return "redis";
+      } catch {
+      }
+    }
+    return "memory";
+  }
+  async function loadSnapshot(chatId) {
+    const key = `tallynx:tg:snap:${hashKey(chatId)}`;
+    const local = localSnapshots.get(key);
+    if (local) return local;
+    if (hasRedis) {
+      try {
+        const resp = await fetchImpl(`${redisUrl}/get/${encodeURIComponent(key)}`, {
+          headers: { Authorization: `Bearer ${redisToken}` },
+          redirect: "error",
+          signal: AbortSignal.timeout(3e3)
+        });
+        if (resp.ok) {
+          const body = await resp.json().catch(() => null);
+          if (typeof body?.result === "string" && body.result) {
+            const parsed = sanitizeDeskSnapshot(JSON.parse(body.result));
+            if (parsed) {
+              localSnapshots.set(key, parsed);
+              return parsed;
+            }
+          }
+        }
+      } catch {
+      }
+    }
+    return null;
+  }
+  function isDuplicateUpdate(updateId) {
+    if (seenUpdateIds.has(updateId)) return true;
+    seenUpdateIds.set(updateId, Date.now());
+    if (seenUpdateIds.size > MAX_SEEN_UPDATES) {
+      const oldest = seenUpdateIds.keys().next().value;
+      if (oldest !== void 0) seenUpdateIds.delete(oldest);
+    }
+    return false;
+  }
+  function checkAiQuota(chatId) {
+    const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const key = `${hashKey(chatId)}:${day}`;
+    const used = aiDailyQuota.get(key) ?? 0;
+    if (used >= MAX_DAILY_AI_PER_CHAT) return false;
+    aiDailyQuota.set(key, used + 1);
+    if (aiDailyQuota.size > 4096) aiDailyQuota.clear();
+    return true;
+  }
+  function resolveTokenFromRequest(req) {
+    return normalizeTelegramBotToken(req.get(TELEGRAM_HEADERS.botToken)) ?? normalizeTelegramBotToken(env.TELEGRAM_BOT_TOKEN);
+  }
+  function deriveWebhookSecret(botId) {
+    return crypto2.createHmac("sha256", processWebhookHmacKey).update(`tg-webhook:${botId}`).digest("hex").slice(0, 48);
+  }
   async function handleRelay(req, res, mode) {
     res.setHeader("Cache-Control", "no-store");
-    const botToken = normalizeTelegramBotToken(req.get(TELEGRAM_HEADERS.botToken));
+    const botToken = resolveTokenFromRequest(req);
     const chatId = normalizeTelegramChatId(req.get(TELEGRAM_HEADERS.chatId));
     if (!botToken) {
-      res.status(400).json({
-        ok: false,
-        code: "INVALID_BOT_TOKEN",
-        error: "Invalid or missing Telegram bot token header."
-      });
+      res.status(400).json({ ok: false, code: "INVALID_BOT_TOKEN", error: "Invalid or missing Telegram bot token header." });
       return;
     }
     if (!chatId) {
-      res.status(400).json({
-        ok: false,
-        code: "INVALID_CHAT_ID",
-        error: "Invalid or missing Telegram Chat ID header."
-      });
+      res.status(400).json({ ok: false, code: "INVALID_CHAT_ID", error: "Invalid or missing Telegram Chat ID header." });
       return;
     }
     if (options.checkDistributedRateLimit) {
       const rateKey = `tg:${mode}:${getClientIp(req)}:${hashKey(chatId)}`;
-      const maxRequests = mode === "test" ? 10 : 20;
-      const limit = await options.checkDistributedRateLimit(rateKey, maxRequests);
+      const limit = await options.checkDistributedRateLimit(rateKey, mode === "test" ? 12 : 24);
       if (!limit.allowed) {
         res.setHeader("Retry-After", String(limit.retryAfterSec));
-        res.status(429).json({
-          ok: false,
-          code: "RATE_LIMITED",
-          error: `Too many Telegram alert requests. Retry in ${limit.retryAfterSec}s.`
-        });
+        res.status(429).json({ ok: false, code: "RATE_LIMITED", error: `Too many Telegram alert requests. Retry in ${limit.retryAfterSec}s.` });
         return;
       }
     }
     const body = req.body && typeof req.body === "object" ? req.body : {};
     const lang = body.lang === "th" ? "th" : "en";
-    const text = mode === "test" ? sanitizeAlertText(body.text) ?? (lang === "th" ? "\u2705 \u0E17\u0E14\u0E2A\u0E2D\u0E1A\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D TallyNX Desk \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08\n\n\u0E1A\u0E2D\u0E17 Telegram BYOK \u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E23\u0E31\u0E1A\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19 Drawdown, \u0E27\u0E34\u0E19\u0E31\u0E22\u0E01\u0E32\u0E23\u0E40\u0E17\u0E23\u0E14, \u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07 US Macro \u0E41\u0E25\u0E30\u0E2A\u0E16\u0E32\u0E19\u0E30 MT5 Live Bridge \u0E41\u0E25\u0E49\u0E27" : "\u2705 TallyNX Desk Telegram Alert Connected\n\nYour BYOK Telegram bot is verified for drawdown, behavioral guardrail, US macro news blackout, and live feed alerts.") : sanitizeAlertText(body.text);
+    const parseMode = body.parseMode === "PLAIN" ? "PLAIN" : "HTML";
+    const snapshot = await loadSnapshot(chatId);
+    const text = mode === "test" ? sanitizeAlertText(body.text) ?? (lang === "th" ? `\u{1F3DB}\uFE0F <b>TALLYNX GOD-TIER TELEGRAM \u2014 \u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08</b>
+
+\u2705 <b>\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E1A\u0E2D\u0E17 BYOK \u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27</b>
+
+\u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E23\u0E31\u0E1A\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19\u0E41\u0E1A\u0E1A\u0E40\u0E23\u0E35\u0E22\u0E25\u0E44\u0E17\u0E21\u0E4C:
+\u2022 \u{1F6A8} Daily Drawdown &amp; Behavioral Guardrails
+\u2022 \u{1F4F0} \u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07 US Macro Blackout (CPI / FOMC / NFP)
+\u2022 \u{1F4E1} \u0E2A\u0E16\u0E32\u0E19\u0E30 MT5 Live Bridge &amp; Floating Loss
+\u2022 \u{1F4CA} Live HUD + ASCII Risk Gauge + Sparkline
+
+<i>\u0E1E\u0E34\u0E21\u0E1E\u0E4C <b>/status</b>, <b>/briefing</b>, <b>/quickrisk 100000 200</b> \u0E2B\u0E23\u0E37\u0E2D <b>/help</b> \u0E44\u0E14\u0E49\u0E17\u0E31\u0E19\u0E17\u0E35\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21 Webhook</i>` : `\u{1F3DB}\uFE0F <b>TALLYNX GOD-TIER TELEGRAM \u2014 VERIFIED</b>
+
+\u2705 <b>BYOK Bot Connection Active</b>
+
+Real-time monitoring enabled for:
+\u2022 \u{1F6A8} Daily Drawdown &amp; Behavioral Guardrails
+\u2022 \u{1F4F0} US Macro News Blackout Radar (CPI / FOMC / NFP)
+\u2022 \u{1F4E1} MT5 Live Bridge &amp; Floating Loss Alerts
+\u2022 \u{1F4CA} Live HUD with ASCII Risk Gauge &amp; Sparkline
+
+<i>Type <b>/status</b>, <b>/briefing</b>, <b>/quickrisk 100000 200</b>, or <b>/help</b> once Webhook is registered.</i>`) : sanitizeAlertText(body.text);
     if (!text) {
-      res.status(400).json({
-        ok: false,
-        code: "INVALID_MESSAGE_TEXT",
-        error: "Alert message text is required."
-      });
+      res.status(400).json({ ok: false, code: "INVALID_MESSAGE_TEXT", error: "Alert message text is required." });
       return;
     }
-    const result = await sendTelegramMessage(botToken, chatId, text, fetchImpl);
+    const replyMarkup = isValidInlineKeyboard(body.replyMarkup) ? body.replyMarkup : mode === "test" ? getGodtierCommandKeyboard({
+      accounts: snapshot?.accounts,
+      activePortId: snapshot?.activePortId,
+      lang,
+      deskUrl
+    }) : void 0;
+    const result = await sendTelegramMessage(botToken, chatId, text, fetchImpl, { parseMode, replyMarkup });
     if (!result.ok) {
-      res.status(result.status).json({
-        ok: false,
-        code: result.errorCode ?? "TELEGRAM_API_ERROR",
-        error: result.errorMessage ?? "Telegram delivery failed."
-      });
+      res.status(result.status).json({ ok: false, code: result.errorCode ?? "TELEGRAM_API_ERROR", error: result.errorMessage ?? "Telegram delivery failed." });
       return;
     }
     res.json({
@@ -4676,6 +5666,284 @@ function createTelegramAlertsRouter(options = {}) {
   });
   router.post("/alerts/telegram/send", (req, res) => {
     void handleRelay(req, res, "send");
+  });
+  router.post("/alerts/telegram/sync-snapshot", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const botToken = resolveTokenFromRequest(req);
+    const chatId = normalizeTelegramChatId(req.get(TELEGRAM_HEADERS.chatId));
+    if (!botToken || !chatId) {
+      res.status(400).json({ ok: false, code: "INVALID_CREDENTIALS", error: "Valid Telegram Bot Token and Chat ID headers are required." });
+      return;
+    }
+    if (options.checkDistributedRateLimit) {
+      const limit = await options.checkDistributedRateLimit(`tg:sync:${getClientIp(req)}:${hashKey(chatId)}`, 30);
+      if (!limit.allowed) {
+        res.setHeader("Retry-After", String(limit.retryAfterSec));
+        res.status(429).json({ ok: false, code: "RATE_LIMITED", error: "Too many snapshot sync requests." });
+        return;
+      }
+    }
+    const snapshot = sanitizeDeskSnapshot(req.body);
+    if (!snapshot) {
+      res.status(400).json({ ok: false, code: "INVALID_SNAPSHOT", error: "At least one valid account snapshot is required." });
+      return;
+    }
+    const storageMode = await saveSnapshot(chatId, snapshot);
+    res.json({ ok: true, accountsCount: snapshot.accounts.length, storageMode, syncedAt: new Date(snapshot.updatedAtMs).toISOString() });
+  });
+  router.post("/alerts/telegram/setup-commands", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const botToken = resolveTokenFromRequest(req);
+    const chatId = normalizeTelegramChatId(req.get(TELEGRAM_HEADERS.chatId));
+    if (!botToken) {
+      res.status(400).json({ ok: false, code: "INVALID_BOT_TOKEN", error: "Invalid or missing Telegram bot token." });
+      return;
+    }
+    const setCmds = await callTelegramApi(
+      botToken,
+      "setMyCommands",
+      { commands: [...TELEGRAM_GODTIER_BOT_COMMANDS] },
+      fetchImpl
+    );
+    if (!setCmds.data?.ok) {
+      const classified = classifyTelegramFailure(setCmds.status, String(setCmds.data?.description ?? setCmds.networkError ?? ""));
+      res.status(setCmds.status >= 400 && setCmds.status < 500 ? setCmds.status : 502).json({
+        ok: false,
+        code: classified.code,
+        error: classified.message
+      });
+      return;
+    }
+    const menuPayload = {
+      menu_button: {
+        type: "web_app",
+        text: "TallyNX Desk",
+        web_app: { url: deskUrl }
+      }
+    };
+    if (chatId && /^-?\d+$/.test(chatId)) menuPayload.chat_id = chatId;
+    const menuRes = await callTelegramApi(botToken, "setChatMenuButton", menuPayload, fetchImpl);
+    res.json({
+      ok: true,
+      commandsRegistered: TELEGRAM_GODTIER_BOT_COMMANDS.length,
+      menuButtonConfigured: Boolean(menuRes.data?.ok)
+    });
+  });
+  router.get("/alerts/telegram/webhook-info", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const botToken = resolveTokenFromRequest(req);
+    if (!botToken) {
+      res.status(400).json({ ok: false, code: "INVALID_BOT_TOKEN", error: "Invalid or missing Telegram bot token." });
+      return;
+    }
+    const info = await callTelegramApi(botToken, "getWebhookInfo", null, fetchImpl);
+    if (!info.data?.ok) {
+      const classified = classifyTelegramFailure(info.status, String(info.data?.description ?? info.networkError ?? ""));
+      res.status(info.status >= 400 && info.status < 500 ? info.status : 502).json({
+        ok: false,
+        code: classified.code,
+        error: classified.message
+      });
+      return;
+    }
+    const result = info.data.result ?? {};
+    res.json({
+      ok: true,
+      url: typeof result.url === "string" ? result.url : "",
+      pendingUpdateCount: typeof result.pending_update_count === "number" ? result.pending_update_count : 0,
+      lastErrorMessage: typeof result.last_error_message === "string" ? result.last_error_message : null,
+      officialBotConfigured: Boolean(normalizeTelegramBotToken(env.TELEGRAM_BOT_TOKEN))
+    });
+  });
+  router.post("/alerts/telegram/register-webhook", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const headerToken = normalizeTelegramBotToken(req.get(TELEGRAM_HEADERS.botToken));
+    const envToken = normalizeTelegramBotToken(env.TELEGRAM_BOT_TOKEN);
+    const botToken = headerToken ?? envToken;
+    if (!botToken) {
+      res.status(400).json({ ok: false, code: "INVALID_BOT_TOKEN", error: "Invalid or missing Telegram bot token." });
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const rawOrigin = typeof body.publicOrigin === "string" && /^https:\/\/[a-z0-9.-]+$/i.test(body.publicOrigin.trim()) ? body.publicOrigin.trim().replace(/\/+$/, "") : deskUrl;
+    const isOfficial = Boolean(envToken && botToken === envToken);
+    const botId = hashKey(botToken);
+    const secretToken = isOfficial ? env.TELEGRAM_WEBHOOK_SECRET || deriveWebhookSecret("official") : deriveWebhookSecret(botId);
+    const webhookUrl = isOfficial ? `${rawOrigin}/api/alerts/telegram/webhook` : `${rawOrigin}/api/alerts/telegram/webhook/${botId}`;
+    if (!isOfficial) {
+      byokWebhooks.set(botId, { botToken, secretToken, registeredAtMs: Date.now() });
+      if (byokWebhooks.size > 256) {
+        const oldest = byokWebhooks.keys().next().value;
+        if (oldest) byokWebhooks.delete(oldest);
+      }
+    }
+    const reg = await callTelegramApi(
+      botToken,
+      "setWebhook",
+      {
+        url: webhookUrl,
+        secret_token: secretToken,
+        allowed_updates: ["message", "edited_message", "callback_query"]
+      },
+      fetchImpl
+    );
+    if (!reg.data?.ok) {
+      const classified = classifyTelegramFailure(reg.status, String(reg.data?.description ?? reg.networkError ?? ""));
+      res.status(reg.status >= 400 && reg.status < 500 ? reg.status : 502).json({
+        ok: false,
+        code: classified.code,
+        error: classified.message
+      });
+      return;
+    }
+    await callTelegramApi(botToken, "setMyCommands", { commands: [...TELEGRAM_GODTIER_BOT_COMMANDS] }, fetchImpl);
+    res.json({
+      ok: true,
+      webhookUrl,
+      mode: isOfficial ? "official_env" : "byok_ephemeral",
+      commandsRegistered: TELEGRAM_GODTIER_BOT_COMMANDS.length
+    });
+  });
+  async function handleWebhook(req, res, botId) {
+    res.setHeader("Cache-Control", "no-store");
+    let botToken;
+    let expectedSecret;
+    if (botId) {
+      const entry = byokWebhooks.get(botId);
+      botToken = entry?.botToken;
+      expectedSecret = entry?.secretToken;
+    } else {
+      botToken = normalizeTelegramBotToken(env.TELEGRAM_BOT_TOKEN);
+      expectedSecret = env.TELEGRAM_WEBHOOK_SECRET || (botToken ? deriveWebhookSecret("official") : void 0);
+    }
+    if (!botToken || !expectedSecret) {
+      res.status(503).json({ ok: false, code: "WEBHOOK_BOT_NOT_CONFIGURED" });
+      return;
+    }
+    const incomingSecret = req.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
+    if (!incomingSecret || !safeEqual(incomingSecret, expectedSecret)) {
+      res.status(401).json({ ok: false, code: "INVALID_WEBHOOK_SECRET" });
+      return;
+    }
+    const update = req.body && typeof req.body === "object" ? req.body : {};
+    if (typeof update.update_id === "number" && isDuplicateUpdate(update.update_id)) {
+      res.json({ ok: true, deduplicated: true });
+      return;
+    }
+    const cb = update.callback_query;
+    const msg = update.message ?? update.edited_message;
+    const rawChatId = cb?.message?.chat?.id ?? msg?.chat?.id;
+    const chatId = normalizeTelegramChatId(rawChatId);
+    if (!chatId) {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+    if (cb?.id) {
+      void callTelegramApi(botToken, "answerCallbackQuery", { callback_query_id: cb.id }, fetchImpl, 3e3);
+    }
+    const rawText = msg?.text ?? "";
+    const snapshot = await loadSnapshot(chatId);
+    const lang = detectLanguage(rawText, cb?.from?.language_code ?? msg?.from?.language_code, snapshot?.lang ?? "en");
+    const intent = parseTelegramCommandOrIntent(rawText, cb?.data);
+    let replyHtml;
+    let activePortId = snapshot?.activePortId;
+    switch (intent.kind) {
+      case "start":
+      case "help":
+        replyHtml = formatGodtierHelpMessage(lang);
+        break;
+      case "switch": {
+        activePortId = intent.portId;
+        if (snapshot && snapshot.accounts.some((a) => a.portId === intent.portId)) {
+          await saveSnapshot(chatId, { ...snapshot, activePortId: intent.portId, updatedAtMs: Date.now() });
+        }
+        replyHtml = formatGodtierStatusMessage(snapshot, { activePortId, lang, deskUrl });
+        break;
+      }
+      case "status":
+        replyHtml = formatGodtierStatusMessage(snapshot, { activePortId: intent.portId ?? activePortId, lang, deskUrl });
+        break;
+      case "briefing":
+        replyHtml = formatMorningBriefingMessage(snapshot, { lang, deskUrl });
+        break;
+      case "dd":
+        replyHtml = formatDrawdownHeadroomMessage(snapshot, lang);
+        break;
+      case "news": {
+        const activeAcc = snapshot?.accounts.find((a) => a.portId === activePortId) ?? snapshot?.accounts[0];
+        replyHtml = formatMacroNewsMessage({ firmId: activeAcc?.firmId, lang });
+        break;
+      }
+      case "rules":
+        replyHtml = formatPropRulesMessage(intent.firmQuery, lang);
+        break;
+      case "cooldown":
+        replyHtml = formatCooldownCardMessage(intent.minutes, lang, deskUrl);
+        break;
+      case "quickrisk": {
+        const activeAcc = snapshot?.accounts.find((a) => a.portId === activePortId) ?? snapshot?.accounts[0];
+        const balanceUsd = intent.balance ?? activeAcc?.balanceUsd ?? 1e5;
+        const slPoints = intent.slPoints ?? 200;
+        const headroomPct = activeAcc ? Math.max(0, Math.min(activeAcc.dailyDdLimitPct - activeAcc.dailyDdPct, activeAcc.overallDdLimitPct - activeAcc.overallDdPct)) : void 0;
+        replyHtml = formatQuickRiskMessage({
+          balanceUsd,
+          slPoints,
+          riskPct: intent.riskPct,
+          symbol: intent.symbol ?? "XAUUSD",
+          headroomPct,
+          lang
+        });
+        break;
+      }
+      case "ai_prompt":
+        replyHtml = lang === "th" ? '\u{1F9E0} <b>TallyNX AI Risk Brain \u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E41\u0E25\u0E49\u0E27</b>\n\n\u0E1E\u0E34\u0E21\u0E1E\u0E4C\u0E04\u0E33\u0E16\u0E32\u0E21\u0E40\u0E01\u0E35\u0E48\u0E22\u0E27\u0E01\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E04\u0E38\u0E21\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07 \u0E01\u0E0E\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19 \u0E2B\u0E23\u0E37\u0E2D\u0E27\u0E34\u0E19\u0E31\u0E22\u0E01\u0E32\u0E23\u0E40\u0E17\u0E23\u0E14\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22 \u0E40\u0E0A\u0E48\u0E19:\n\u2022 <i>"\u0E27\u0E34\u0E18\u0E35\u0E41\u0E1A\u0E48\u0E07\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E43\u0E2B\u0E49\u0E44\u0E21\u0E48\u0E0A\u0E19 Daily DD 4%"</i>\n\u2022 <i>"\u0E2D\u0E18\u0E34\u0E1A\u0E32\u0E22\u0E01\u0E0E\u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07\u0E02\u0E2D\u0E07 FTMO"</i>\n\n<i>(\u0E44\u0E21\u0E48\u0E43\u0E2B\u0E49\u0E2A\u0E31\u0E0D\u0E0D\u0E32\u0E13\u0E0B\u0E37\u0E49\u0E2D\u0E02\u0E32\u0E22\u0E2B\u0E23\u0E37\u0E2D\u0E08\u0E38\u0E14\u0E40\u0E02\u0E49\u0E32\u0E2D\u0E2D\u0E01)</i>' : '\u{1F9E0} <b>TallyNX AI Risk Brain Ready</b>\n\nAsk any risk discipline, drawdown math, or prop-firm rule question directly here \u2014 e.g.:\n\u2022 <i>"How should I pace risk with a 4% daily cap?"</i>\n\u2022 <i>"Explain FTMO news restriction windows"</i>\n\n<i>(Non-custodial risk software \u2014 zero buy/sell trade signals)</i>';
+        break;
+      case "ai_question": {
+        if (TRADE_SIGNAL_REFUSAL_RE.test(intent.text)) {
+          replyHtml = lang === "th" ? "\u{1F6E1}\uFE0F <b>TallyNX Safe Harbor Guard</b>\n\n\u0E02\u0E2D\u0E2D\u0E20\u0E31\u0E22 TallyNX Desk \u0E40\u0E1B\u0E47\u0E19\u0E0B\u0E2D\u0E1F\u0E15\u0E4C\u0E41\u0E27\u0E23\u0E4C\u0E27\u0E34\u0E40\u0E04\u0E23\u0E32\u0E30\u0E2B\u0E4C\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E41\u0E1A\u0E1A Non-Custodial <b>\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E43\u0E2B\u0E49\u0E2A\u0E31\u0E0D\u0E0D\u0E32\u0E13\u0E0B\u0E37\u0E49\u0E2D/\u0E02\u0E32\u0E22 \u0E08\u0E38\u0E14\u0E40\u0E02\u0E49\u0E32\u0E2D\u0E2D\u0E01 \u0E2B\u0E23\u0E37\u0E2D\u0E23\u0E31\u0E1A\u0E1B\u0E23\u0E30\u0E01\u0E31\u0E19\u0E1C\u0E25\u0E15\u0E2D\u0E1A\u0E41\u0E17\u0E19\u0E44\u0E14\u0E49</b>\n\n\u0E04\u0E38\u0E13\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E43\u0E0A\u0E49\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07 <b>/quickrisk</b>, <b>/dd</b>, <b>/news</b> \u0E2B\u0E23\u0E37\u0E2D <b>/rules</b> \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1A\u0E23\u0E34\u0E2B\u0E32\u0E23\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E41\u0E17\u0E19\u0E44\u0E14\u0E49\u0E04\u0E23\u0E31\u0E1A" : "\u{1F6E1}\uFE0F <b>TallyNX Safe Harbor Guard</b>\n\nTallyNX Desk is non-custodial risk discipline software and <b>cannot provide buy/sell trade signals, entry/exit targets, or profit guarantees</b>.\n\nUse <b>/quickrisk</b>, <b>/dd</b>, <b>/news</b>, or <b>/rules</b> to manage your risk envelope safely.";
+          break;
+        }
+        if (options.askRiskAi && checkAiQuota(chatId)) {
+          void callTelegramApi(botToken, "sendChatAction", { chat_id: chatId, action: "typing" }, fetchImpl, 3e3);
+          try {
+            const aiReply = await options.askRiskAi({ question: intent.text, lang, snapshot });
+            if (aiReply && aiReply.trim()) {
+              replyHtml = `\u{1F9E0} <b>TallyNX AI Risk Brain</b>
+
+${escapeTelegramHtml(aiReply.trim().slice(0, 2800))}
+
+<i>${lang === "th" ? "\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E27\u0E34\u0E19\u0E31\u0E22\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E41\u0E25\u0E30\u0E01\u0E32\u0E23\u0E28\u0E36\u0E01\u0E29\u0E32\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19 \u0E44\u0E21\u0E48\u0E43\u0E0A\u0E48\u0E04\u0E33\u0E41\u0E19\u0E30\u0E19\u0E33\u0E01\u0E32\u0E23\u0E25\u0E07\u0E17\u0E38\u0E19" : "Educational risk guidance only \u2014 not financial advice."}</i>`;
+              break;
+            }
+          } catch {
+          }
+        }
+        replyHtml = lang === "th" ? "\u{1F9E0} <b>TallyNX Risk Assistant</b>\n\n\u0E43\u0E0A\u0E49\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E14\u0E48\u0E27\u0E19\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E14\u0E39\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E2A\u0E14\u0E02\u0E2D\u0E07\u0E1E\u0E2D\u0E23\u0E4C\u0E15:\n\u2022 <b>/status</b> \u2014 Live HUD &amp; Risk Gauge\n\u2022 <b>/dd</b> \u2014 \u0E1E\u0E37\u0E49\u0E19\u0E17\u0E35\u0E48 Drawdown \u0E04\u0E07\u0E40\u0E2B\u0E25\u0E37\u0E2D\n\u2022 <b>/quickrisk 100000 200</b> \u2014 \u0E04\u0E33\u0E19\u0E27\u0E13\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\n\u2022 <b>/news</b> \u2014 \u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07\u0E27\u0E31\u0E19\u0E19\u0E35\u0E49\n\u2022 <b>/rules ftmo</b> \u2014 \u0E01\u0E0E\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19" : "\u{1F9E0} <b>TallyNX Risk Assistant</b>\n\nUse any quick command below for instant telemetry:\n\u2022 <b>/status</b> \u2014 Live HUD &amp; Risk Gauge\n\u2022 <b>/dd</b> \u2014 Drawdown Headroom\n\u2022 <b>/quickrisk 100000 200</b> \u2014 Conservative Risk Math\n\u2022 <b>/news</b> \u2014 US Macro News Radar\n\u2022 <b>/rules ftmo</b> \u2014 Prop Firm Rules";
+        break;
+      }
+    }
+    const keyboard = getGodtierCommandKeyboard({
+      accounts: snapshot?.accounts,
+      activePortId,
+      lang,
+      deskUrl
+    });
+    const sendResult = await sendTelegramMessage(botToken, chatId, replyHtml, fetchImpl, {
+      parseMode: "HTML",
+      replyMarkup: keyboard
+    });
+    res.json({ ok: sendResult.ok, intent: intent.kind });
+  }
+  router.post("/alerts/telegram/webhook", (req, res) => {
+    void handleWebhook(req, res);
+  });
+  router.post("/alerts/telegram/webhook/:botId", (req, res) => {
+    const botId = String(req.params.botId || "").trim();
+    if (!/^[a-f0-9]{16}$/.test(botId)) {
+      res.status(400).json({ ok: false, code: "INVALID_BOT_ID" });
+      return;
+    }
+    void handleWebhook(req, res, botId);
   });
   return router;
 }
@@ -5155,196 +6423,6 @@ var LiveChartResponseCache = class {
     this.inFlight.clear();
   }
 };
-
-// src/utils/propFirmCatalog.ts
-var PROP_FIRM_CATALOG = [
-  {
-    id: "fundednext",
-    name: "FundedNext",
-    shortName: "FundedNext",
-    market: "CFD_FUTURES",
-    websiteUrl: "https://fundednext.com",
-    rulesUrl: "https://help.fundednext.com/en/",
-    portalUrl: "https://mcp.fundednext.com",
-    portalLabel: "FundedNext Official MCP",
-    dailyLossLimitText: "5% (2-Step Stellar / Evaluation) \xB7 3% (1-Step)",
-    maxDrawdownText: "10% (2-Step) \xB7 6% (1-Step) Balance-Based / Static",
-    consistencyRuleText: "40% Best-Day Rule \u0E43\u0E19\u0E1A\u0E32\u0E07\u0E42\u0E21\u0E40\u0E14\u0E25 (\u0E40\u0E0A\u0E48\u0E19 Express/Futures; \u0E40\u0E0A\u0E47\u0E01\u0E15\u0E32\u0E21\u0E23\u0E38\u0E48\u0E19\u0E17\u0E35\u0E48\u0E16\u0E37\u0E2D)",
-    consistencyCapPct: 40,
-    newsTradingText: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E43\u0E19 Challenge; \u0E23\u0E38\u0E48\u0E19 Funded \u0E08\u0E33\u0E01\u0E31\u0E14\u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27\u0E2A\u0E33\u0E04\u0E31\u0E0D \xB15 \u0E19\u0E32\u0E17\u0E35\u0E15\u0E32\u0E21\u0E42\u0E21\u0E40\u0E14\u0E25",
-    vpsPolicySummary: "\u0E2B\u0E49\u0E32\u0E21\u0E43\u0E0A\u0E49 VPS \u0E17\u0E38\u0E01\u0E01\u0E23\u0E13\u0E35\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E15\u0E31\u0E49\u0E07\u0E41\u0E15\u0E48 $50,000 \u0E02\u0E36\u0E49\u0E19\u0E44\u0E1B \xB7 \u0E15\u0E48\u0E33\u0E01\u0E27\u0E48\u0E32 $50k \u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Private VPS + \u0E23\u0E31\u0E19 EA \u0E08\u0E23\u0E34\u0E07\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19",
-    redMustReadWarning: "\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E15\u0E31\u0E49\u0E07\u0E41\u0E15\u0E48 $50,000 \u0E2B\u0E49\u0E32\u0E21\u0E43\u0E0A\u0E49 VPS \u0E17\u0E38\u0E01\u0E01\u0E23\u0E13\u0E35 \u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1C\u0E48\u0E32\u0E19 FundedNext Official MCP \u0E2B\u0E23\u0E37\u0E2D\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32 .xlsx \u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19 \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E40\u0E25\u0E35\u0E48\u0E22\u0E07\u0E01\u0E32\u0E23\u0E1C\u0E34\u0E14\u0E01\u0E0E VPS \u0E41\u0E25\u0E30 Shared IP",
-    vpsBannedOverUsd: 5e4,
-    safeSyncChannels: ["FUNDEDNEXT_MCP", "MANUAL_XLSX", "MYFXBOOK_API"],
-    matchKeywords: ["fundednext", "funded next", "stellar", "fn"]
-  },
-  {
-    id: "ftmo",
-    name: "FTMO",
-    shortName: "FTMO",
-    market: "CFD",
-    websiteUrl: "https://ftmo.com",
-    rulesUrl: "https://ftmo.com/en/forbidden-trading-practices/",
-    portalUrl: "https://trader.ftmo.com",
-    portalLabel: "FTMO Client Area",
-    dailyLossLimitText: "5% (2-Step Standard) / 3% (1-Step) \u0E04\u0E33\u0E19\u0E27\u0E13 Equity \u0E13 00:00 CE(S)T",
-    maxDrawdownText: "10% Static (2-Step) / EOD Trailing (1-Step)",
-    consistencyRuleText: "1-Step \u0E21\u0E35 Best-Day Rule \xB7 2-Step \u0E44\u0E21\u0E48\u0E21\u0E35\u0E40\u0E1E\u0E14\u0E32\u0E19\u0E15\u0E32\u0E22\u0E15\u0E31\u0E27\u0E41\u0E15\u0E48\u0E15\u0E23\u0E27\u0E08\u0E1E\u0E24\u0E15\u0E34\u0E01\u0E23\u0E23\u0E21 Gambling/All-in",
-    consistencyCapPct: null,
-    newsTradingText: "Swing Account \u0E40\u0E17\u0E23\u0E14\u0E02\u0E48\u0E32\u0E27\u0E44\u0E14\u0E49 \xB7 Standard Account \u0E2B\u0E49\u0E32\u0E21\u0E40\u0E1B\u0E34\u0E14-\u0E1B\u0E34\u0E14\u0E43\u0E19 \xB12 \u0E19\u0E32\u0E17\u0E35\u0E23\u0E2D\u0E1A\u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07",
-    vpsPolicySummary: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E40\u0E09\u0E1E\u0E32\u0E30 Private VPS (Dedicated IP \u0E17\u0E35\u0E48\u0E21\u0E35\u0E43\u0E1A\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E08\u0E14\u0E17\u0E30\u0E40\u0E1A\u0E35\u0E22\u0E19\u0E0A\u0E37\u0E48\u0E2D\u0E04\u0E38\u0E13) \u0E2B\u0E49\u0E32\u0E21 Shared IP \u0E2B\u0E23\u0E37\u0E2D\u0E2A\u0E25\u0E31\u0E1A VPN \u0E02\u0E49\u0E32\u0E21\u0E1B\u0E23\u0E30\u0E40\u0E17\u0E28",
-    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E2B\u0E32\u0E01\u0E43\u0E0A\u0E49 VPS \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E01\u0E47\u0E1A\u0E43\u0E1A\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E40\u0E0A\u0E48\u0E32 VPS \u0E17\u0E35\u0E48\u0E23\u0E30\u0E1A\u0E38\u0E0A\u0E37\u0E48\u0E2D\u0E04\u0E38\u0E13\u0E41\u0E25\u0E30 Dedicated IP \u0E0A\u0E31\u0E14\u0E40\u0E08\u0E19 \u0E01\u0E23\u0E13\u0E35 Manual Review \u0E2B\u0E49\u0E32\u0E21\u0E25\u0E47\u0E2D\u0E01\u0E2D\u0E34\u0E19\u0E1C\u0E48\u0E32\u0E19 Shared VPS / Public VPN \u0E40\u0E14\u0E47\u0E14\u0E02\u0E32\u0E14",
-    vpsBannedOverUsd: null,
-    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
-    matchKeywords: ["ftmo"]
-  },
-  {
-    id: "the5ers",
-    name: "The5ers",
-    shortName: "The5ers",
-    market: "CFD",
-    websiteUrl: "https://the5ers.com",
-    rulesUrl: "https://the5ers.com/faqs/",
-    dailyLossLimitText: "5% Daily Pause (High Stakes) \xB7 \u0E1B\u0E23\u0E31\u0E1A\u0E15\u0E32\u0E21\u0E41\u0E1C\u0E19 Bootcamp / Hyper Growth",
-    maxDrawdownText: "10% Static (High Stakes) \xB7 4%-6% (Bootcamp/Hyper Growth)",
-    consistencyRuleText: "\u0E40\u0E02\u0E49\u0E21\u0E07\u0E27\u0E14\u0E40\u0E23\u0E37\u0E48\u0E2D\u0E07 Stop Loss \u0E15\u0E48\u0E2D\u0E2D\u0E2D\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E41\u0E25\u0E30\u0E04\u0E27\u0E32\u0E21\u0E2A\u0E21\u0E48\u0E33\u0E40\u0E2A\u0E21\u0E2D\u0E01\u0E32\u0E23\u0E27\u0E32\u0E07\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07",
-    consistencyCapPct: null,
-    newsTradingText: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E15\u0E32\u0E21\u0E41\u0E1C\u0E19 \u0E41\u0E15\u0E48\u0E2B\u0E49\u0E32\u0E21 Bracket Order / High-Frequency Arbitrage \u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27",
-    vpsPolicySummary: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 Private VPS (Dedicated IP) \u0E22\u0E37\u0E14\u0E2B\u0E22\u0E38\u0E48\u0E19\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E23\u0E31\u0E19 EA/\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C\u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E17\u0E35\u0E48\u0E44\u0E21\u0E48 Copy \u0E02\u0E49\u0E32\u0E21\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07",
-    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E2B\u0E49\u0E32\u0E21\u0E43\u0E0A\u0E49 Shared VPS \u0E23\u0E48\u0E27\u0E21\u0E01\u0E31\u0E1A\u0E40\u0E17\u0E23\u0E14\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E23\u0E32\u0E22\u0E2D\u0E37\u0E48\u0E19 \u0E41\u0E21\u0E49\u0E43\u0E0A\u0E49 Investor Password \u0E01\u0E47\u0E16\u0E39\u0E01\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01 IP \u0E23\u0E30\u0E14\u0E31\u0E1A\u0E40\u0E0B\u0E34\u0E23\u0E4C\u0E1F\u0E40\u0E27\u0E2D\u0E23\u0E4C\u0E41\u0E25\u0E30\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E02\u0E49\u0E2D\u0E2B\u0E32 Copy Trading",
-    vpsBannedOverUsd: null,
-    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
-    matchKeywords: ["5ers", "the5ers", "fivepercent", "five percent"]
-  },
-  {
-    id: "fundingpips",
-    name: "FundingPips",
-    shortName: "FundingPips",
-    market: "CFD",
-    websiteUrl: "https://fundingpips.com",
-    rulesUrl: "https://help.fundingpips.com/",
-    dailyLossLimitText: "3% - 5% (\u0E02\u0E36\u0E49\u0E19\u0E01\u0E31\u0E1A\u0E42\u0E21\u0E40\u0E14\u0E25 Zero / 1-Step / 2-Step)",
-    maxDrawdownText: "5% - 10% (Balance-Based / Static \u0E15\u0E32\u0E21\u0E23\u0E38\u0E48\u0E19)",
-    consistencyRuleText: "45% Consistency Rule \u0E43\u0E19\u0E1A\u0E32\u0E07\u0E42\u0E21\u0E40\u0E14\u0E25 (Zero / Pro) \u0E15\u0E23\u0E27\u0E08\u0E0B\u0E49\u0E33\u0E01\u0E48\u0E2D\u0E19\u0E02\u0E2D\u0E40\u0E1A\u0E34\u0E01\u0E40\u0E07\u0E34\u0E19",
-    consistencyCapPct: 45,
-    newsTradingText: "Evaluation \u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E1B\u0E01\u0E15\u0E34 \xB7 \u0E02\u0E31\u0E49\u0E19 Master/Funded \u0E40\u0E0A\u0E47\u0E01\u0E02\u0E49\u0E2D\u0E08\u0E33\u0E01\u0E31\u0E14 \xB15 \u0E19\u0E32\u0E17\u0E35\u0E23\u0E2D\u0E1A\u0E02\u0E48\u0E32\u0E27\u0E2A\u0E33\u0E04\u0E31\u0E0D",
-    vpsPolicySummary: "\u0E23\u0E30\u0E1A\u0E1A\u0E15\u0E23\u0E27\u0E08\u0E08\u0E31\u0E1A Shared IP / Group Trading \u0E40\u0E02\u0E49\u0E21\u0E07\u0E27\u0E14\u0E21\u0E32\u0E01 \u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E40\u0E09\u0E1E\u0E32\u0E30 Private Dedicated IP VPS \u0E2B\u0E23\u0E37\u0E2D Home PC",
-    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: FundingPips \u0E15\u0E23\u0E27\u0E08\u0E08\u0E31\u0E1A IP \u0E0B\u0E49\u0E33\u0E02\u0E49\u0E32\u0E21\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E40\u0E02\u0E49\u0E21\u0E07\u0E27\u0E14\u0E17\u0E35\u0E48\u0E2A\u0E38\u0E14\u0E41\u0E2B\u0E48\u0E07\u0E2B\u0E19\u0E36\u0E48\u0E07 \u0E41\u0E19\u0E30\u0E19\u0E33\u0E43\u0E0A\u0E49 Myfxbook Cloud API \u0E2B\u0E23\u0E37\u0E2D .xlsx \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 \u0E41\u0E25\u0E30\u0E2B\u0E49\u0E32\u0E21\u0E40\u0E0A\u0E48\u0E32 Shared VPS \u0E40\u0E14\u0E47\u0E14\u0E02\u0E32\u0E14",
-    vpsBannedOverUsd: null,
-    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
-    matchKeywords: ["fundingpips", "funding pips", "fp"]
-  },
-  {
-    id: "alphacapital",
-    name: "Alpha Capital Group",
-    shortName: "Alpha Capital",
-    market: "CFD",
-    websiteUrl: "https://alphacapitalgroup.uk",
-    rulesUrl: "https://help.alphacapitalgroup.uk/en/",
-    dailyLossLimitText: "4% - 5% (\u0E15\u0E32\u0E21\u0E23\u0E38\u0E48\u0E19 Alpha Pro / Alpha Swing)",
-    maxDrawdownText: "6% - 10%",
-    consistencyRuleText: "Best-Day / Consistency 40% - 50% \u0E15\u0E32\u0E21\u0E42\u0E21\u0E40\u0E14\u0E25\u0E17\u0E35\u0E48\u0E40\u0E25\u0E37\u0E2D\u0E01 (\u0E40\u0E0A\u0E47\u0E01\u0E43\u0E19 Client Dashboard)",
-    consistencyCapPct: 40,
-    newsTradingText: "Alpha Pro \u0E08\u0E33\u0E01\u0E31\u0E14 \xB12 \u0E19\u0E32\u0E17\u0E35\u0E23\u0E2D\u0E1A\u0E02\u0E48\u0E32\u0E27\u0E2A\u0E33\u0E04\u0E31\u0E0D \xB7 Alpha Swing \u0E40\u0E17\u0E23\u0E14\u0E02\u0E48\u0E32\u0E27\u0E41\u0E25\u0E30\u0E16\u0E37\u0E2D\u0E02\u0E49\u0E32\u0E21\u0E2A\u0E31\u0E1B\u0E14\u0E32\u0E2B\u0E4C\u0E44\u0E14\u0E49",
-    vpsPolicySummary: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E40\u0E09\u0E1E\u0E32\u0E30 VPS \u0E17\u0E35\u0E48\u0E21\u0E35 Dedicated IP \u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19\u0E2D\u0E32\u0E08\u0E02\u0E2D\u0E43\u0E1A\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E01\u0E48\u0E2D\u0E19\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E01\u0E32\u0E23\u0E08\u0E48\u0E32\u0E22\u0E40\u0E07\u0E34\u0E19",
-    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19\u0E2D\u0E32\u0E08\u0E02\u0E2D\u0E2B\u0E25\u0E31\u0E01\u0E10\u0E32\u0E19 Dedicated IP Invoice \u0E17\u0E35\u0E48\u0E21\u0E35\u0E0A\u0E37\u0E48\u0E2D\u0E15\u0E23\u0E07\u0E01\u0E31\u0E1A\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E1E\u0E2D\u0E23\u0E4C\u0E15\u0E01\u0E48\u0E2D\u0E19\u0E08\u0E48\u0E32\u0E22\u0E40\u0E07\u0E34\u0E19 \u0E43\u0E0A\u0E49 Myfxbook API \u0E2B\u0E23\u0E37\u0E2D PC \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E1B\u0E25\u0E2D\u0E14\u0E20\u0E31\u0E22\u0E17\u0E35\u0E48\u0E2A\u0E38\u0E14",
-    vpsBannedOverUsd: null,
-    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
-    matchKeywords: ["alpha", "acg", "alpha capital"]
-  },
-  {
-    id: "e8markets",
-    name: "E8 Markets",
-    shortName: "E8 Markets",
-    market: "CFD_FUTURES",
-    websiteUrl: "https://e8markets.com",
-    rulesUrl: "https://help.e8markets.com/",
-    dailyLossLimitText: "2.5% - 4% (\u0E1B\u0E23\u0E31\u0E1A Preset \u0E44\u0E14\u0E49\u0E43\u0E19\u0E23\u0E38\u0E48\u0E19 E8 One / Signature / Classic)",
-    maxDrawdownText: "4% - 10% (EOD Trailing \u0E2B\u0E23\u0E37\u0E2D Static \u0E15\u0E32\u0E21 Preset)",
-    consistencyRuleText: "40% Best-Day Rule \u0E43\u0E19\u0E1A\u0E32\u0E07\u0E23\u0E38\u0E48\u0E19 (\u0E40\u0E0A\u0E48\u0E19 E8 One / Funded Stage)",
-    consistencyCapPct: 40,
-    newsTradingText: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E43\u0E19\u0E01\u0E23\u0E2D\u0E1A\u0E1B\u0E01\u0E15\u0E34 \u0E23\u0E30\u0E27\u0E31\u0E07 Slippage \u0E41\u0E25\u0E30\u0E15\u0E23\u0E27\u0E08\u0E40\u0E07\u0E37\u0E48\u0E2D\u0E19\u0E44\u0E02 Payout \u0E1B\u0E23\u0E30\u0E08\u0E33\u0E23\u0E38\u0E48\u0E19\u0E1A\u0E19 E8X",
-    vpsPolicySummary: "\u0E2B\u0E49\u0E32\u0E21 Shared VPS \u0E41\u0E25\u0E30\u0E15\u0E23\u0E27\u0E08\u0E08\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E2A\u0E25\u0E31\u0E1A\u0E1B\u0E23\u0E30\u0E40\u0E17\u0E28/IP \u0E02\u0E49\u0E32\u0E21\u0E42\u0E0B\u0E19\u0E40\u0E27\u0E25\u0E32\u0E23\u0E30\u0E2B\u0E27\u0E48\u0E32\u0E07\u0E40\u0E17\u0E23\u0E14\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E40\u0E02\u0E49\u0E21\u0E07\u0E27\u0E14",
-    redMustReadWarning: "\u0E2B\u0E49\u0E32\u0E21\u0E2A\u0E25\u0E31\u0E1A\u0E1B\u0E23\u0E30\u0E40\u0E17\u0E28\u0E02\u0E2D\u0E07 IP \u0E1A\u0E48\u0E2D\u0E22 \u0E43\u0E0A\u0E49 VPN \u0E2A\u0E32\u0E18\u0E32\u0E23\u0E13\u0E30 \u0E2B\u0E23\u0E37\u0E2D\u0E2A\u0E25\u0E31\u0E1A Node \u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1C\u0E48\u0E32\u0E19 Myfxbook API \u0E2B\u0E23\u0E37\u0E2D .xlsx \u0E44\u0E21\u0E48\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01 IP \u0E43\u0E2B\u0E21\u0E48\u0E1A\u0E19\u0E1E\u0E2D\u0E23\u0E4C\u0E15",
-    vpsBannedOverUsd: null,
-    safeSyncChannels: ["MYFXBOOK_API", "MANUAL_XLSX", "LIVE_BRIDGE"],
-    matchKeywords: ["e8", "e8markets", "e8 funding"]
-  },
-  {
-    id: "topstep",
-    name: "Topstep",
-    shortName: "Topstep",
-    market: "FUTURES",
-    websiteUrl: "https://www.topstep.com",
-    rulesUrl: "https://help.topstep.com/",
-    portalUrl: "https://app.topstepx.com",
-    portalLabel: "TopstepX Web / ProjectX",
-    dailyLossLimitText: "Optional DLL \u0E43\u0E19 Trading Combine (\u0E40\u0E0A\u0E48\u0E19 $1,000 \u0E1A\u0E19\u0E1E\u0E2D\u0E23\u0E4C\u0E15 $50K)",
-    maxDrawdownText: "End-of-Day (EOD) Trailing Maximum Loss Limit (\u0E25\u0E47\u0E2D\u0E01\u0E17\u0E35\u0E48\u0E17\u0E38\u0E19\u0E15\u0E31\u0E49\u0E07\u0E15\u0E49\u0E19)",
-    consistencyRuleText: "55% Consistency Rule (Trading Combine) / \u0E40\u0E01\u0E13\u0E11\u0E4C Express Funded (XFA)",
-    consistencyCapPct: 55,
-    newsTradingText: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E1A\u0E19 Futures \u0E20\u0E32\u0E22\u0E43\u0E15\u0E49\u0E01\u0E0E CME \u0E41\u0E25\u0E30\u0E01\u0E32\u0E23\u0E27\u0E32\u0E07 Stop/Risk \u0E17\u0E35\u0E48\u0E40\u0E2B\u0E21\u0E32\u0E30\u0E2A\u0E21",
-    vpsPolicySummary: "TopstepX \u0E40\u0E1B\u0E47\u0E19 Web-based \u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 VPS \xB7 \u0E2B\u0E32\u0E01\u0E43\u0E0A\u0E49 NinjaTrader/Rithmic \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19 Private Dedicated VPS \u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19",
-    redMustReadWarning: "TopstepX \u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49\u0E42\u0E14\u0E22\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 VPS \u0E14\u0E36\u0E07\u0E2A\u0E16\u0E34\u0E15\u0E34\u0E40\u0E02\u0E49\u0E32 TallyNX Desk \u0E1C\u0E48\u0E32\u0E19 ProjectX / TopstepX Cloud API",
-    vpsBannedOverUsd: null,
-    safeSyncChannels: ["PROJECTX_API", "MANUAL_XLSX"],
-    matchKeywords: ["topstep", "topstepx", "projectx"]
-  },
-  {
-    id: "apex",
-    name: "Apex Trader Funding",
-    shortName: "Apex",
-    market: "FUTURES",
-    websiteUrl: "https://apextraderfunding.com",
-    rulesUrl: "https://support.apextraderfunding.com/",
-    dailyLossLimitText: "EOD Evaluation \u0E21\u0E35 Fixed DLL \xB7 Intraday Evaluation \u0E44\u0E21\u0E48\u0E21\u0E35 DLL",
-    maxDrawdownText: "Intraday Trailing \u0E2B\u0E23\u0E37\u0E2D EOD Trailing (PA \u0E2B\u0E22\u0E38\u0E14\u0E15\u0E32\u0E21\u0E17\u0E35\u0E48 Balance + $100)",
-    consistencyRuleText: "50% Windfall / Consistency Rule \u0E43\u0E19 PA \u0E01\u0E48\u0E2D\u0E19\u0E02\u0E2D Payout (30% \u0E43\u0E19\u0E41\u0E1C\u0E19\u0E40\u0E01\u0E48\u0E32\u0E1A\u0E32\u0E07\u0E23\u0E38\u0E48\u0E19)",
-    consistencyCapPct: 50,
-    newsTradingText: "\u0E2B\u0E49\u0E32\u0E21 One-sided Flipping / DCA \u0E44\u0E23\u0E49\u0E08\u0E38\u0E14\u0E15\u0E31\u0E14\u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27 \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E17\u0E23\u0E14\u0E41\u0E1A\u0E1A\u0E21\u0E35\u0E01\u0E23\u0E2D\u0E1A\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E0A\u0E31\u0E14\u0E40\u0E08\u0E19",
-    vpsPolicySummary: "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 Private VPS \u0E43\u0E19 Chicago \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E25\u0E14\u0E04\u0E27\u0E32\u0E21\u0E2B\u0E19\u0E48\u0E27\u0E07 \u0E2B\u0E49\u0E32\u0E21\u0E41\u0E0A\u0E23\u0E4C VPS \u0E2B\u0E23\u0E37\u0E2D\u0E43\u0E0A\u0E49 IP \u0E40\u0E14\u0E35\u0E22\u0E27\u0E01\u0E31\u0E19\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E02\u0E2D\u0E07\u0E1C\u0E39\u0E49\u0E2D\u0E37\u0E48\u0E19",
-    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E43\u0E19\u0E02\u0E31\u0E49\u0E19 PA \u0E21\u0E35\u0E01\u0E0E 50% Consistency \u0E41\u0E25\u0E30\u0E01\u0E0E\u0E08\u0E33\u0E01\u0E31\u0E14\u0E01\u0E32\u0E23\u0E16\u0E37\u0E2D Contract / DCA \u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27 \u0E2B\u0E32\u0E01\u0E43\u0E0A\u0E49 VPS \u0E15\u0E49\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07 Private \u0E40\u0E09\u0E1E\u0E32\u0E30\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13\u0E40\u0E2D\u0E07\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19",
-    vpsBannedOverUsd: null,
-    safeSyncChannels: ["PROJECTX_API", "MANUAL_XLSX"],
-    matchKeywords: ["apex", "apex trader"]
-  },
-  {
-    id: "tpt",
-    name: "Take Profit Trader",
-    shortName: "TPT",
-    market: "FUTURES",
-    websiteUrl: "https://takeprofittrader.com",
-    rulesUrl: "https://takeprofittraderhelp.zendesk.com/",
-    dailyLossLimitText: "\u0E44\u0E21\u0E48\u0E21\u0E35 Daily Loss Limit (\u0E04\u0E38\u0E21\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E1C\u0E48\u0E32\u0E19 Trailing Drawdown)",
-    maxDrawdownText: "EOD Trailing (Test & PRO+) \xB7 Intraday Trailing (PRO Sim-Funded)",
-    consistencyRuleText: "50% Best-Day Rule \u0E43\u0E19\u0E02\u0E31\u0E49\u0E19 Test (\u0E02\u0E31\u0E49\u0E19 PRO Funded \u0E22\u0E01\u0E40\u0E25\u0E34\u0E01 Consistency Cap)",
-    consistencyCapPct: 50,
-    newsTradingText: "Test \u0E40\u0E17\u0E23\u0E14\u0E44\u0E14\u0E49\u0E1B\u0E01\u0E15\u0E34 \xB7 \u0E02\u0E31\u0E49\u0E19 PRO Live \u0E40\u0E0A\u0E47\u0E01\u0E02\u0E49\u0E2D\u0E08\u0E33\u0E01\u0E31\u0E14 \xB11 \u0E19\u0E32\u0E17\u0E35\u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27 High-Impact",
-    vpsPolicySummary: "\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Private Dedicated VPS \u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A Rithmic / NinjaTrader \u0E2B\u0E49\u0E32\u0E21 Shared IP",
-    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E40\u0E21\u0E37\u0E48\u0E2D\u0E02\u0E36\u0E49\u0E19\u0E02\u0E31\u0E49\u0E19 PRO (Sim-Funded) \u0E23\u0E30\u0E1A\u0E1A\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E08\u0E32\u0E01 EOD \u0E40\u0E1B\u0E47\u0E19 Intraday Trailing Drawdown (\u0E44\u0E25\u0E48\u0E15\u0E32\u0E21\u0E01\u0E33\u0E44\u0E23\u0E17\u0E35\u0E48\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E1B\u0E34\u0E14\u0E17\u0E31\u0E19\u0E17\u0E35) \u0E15\u0E49\u0E2D\u0E07\u0E04\u0E38\u0E21 RR \u0E41\u0E25\u0E30\u0E1B\u0E34\u0E14\u0E08\u0E1A\u0E15\u0E32\u0E21\u0E41\u0E1C\u0E19\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E40\u0E04\u0E23\u0E48\u0E07\u0E04\u0E23\u0E31\u0E14",
-    vpsBannedOverUsd: null,
-    safeSyncChannels: ["PROJECTX_API", "MANUAL_XLSX"],
-    matchKeywords: ["take profit trader", "tpt"]
-  },
-  {
-    id: "mffu",
-    name: "MyFundedFutures (MFFU)",
-    shortName: "MFFU",
-    market: "FUTURES",
-    websiteUrl: "https://myfundedfutures.com",
-    rulesUrl: "https://help.myfundedfutures.com/",
-    dailyLossLimitText: "\u0E44\u0E21\u0E48\u0E21\u0E35 (Rapid / Pro) \xB7 Soft DLL (Builder Plan)",
-    maxDrawdownText: "Intraday Trailing (Rapid/Pro) \xB7 EOD Trailing (Rapid EOD) \xB7 Static (Studio)",
-    consistencyRuleText: "50% (Rapid/Pro) \xB7 30% (Rapid EOD) \xB7 Builder \u0E15\u0E23\u0E27\u0E08 Consistency \u0E0A\u0E48\u0E27\u0E07\u0E40\u0E1A\u0E34\u0E01\u0E40\u0E07\u0E34\u0E19",
-    consistencyCapPct: 50,
-    newsTradingText: "\u0E40\u0E0A\u0E47\u0E01\u0E15\u0E32\u0E21\u0E23\u0E38\u0E48\u0E19\u0E1A\u0E31\u0E0D\u0E0A\u0E35 (\u0E1A\u0E32\u0E07\u0E23\u0E38\u0E48\u0E19\u0E1A\u0E19 Sim-Funded \u0E08\u0E33\u0E01\u0E31\u0E14\u0E40\u0E17\u0E23\u0E14\u0E0A\u0E48\u0E27\u0E07\u0E02\u0E48\u0E32\u0E27\u0E2A\u0E33\u0E04\u0E31\u0E0D \xB12 \u0E19\u0E32\u0E17\u0E35)",
-    vpsPolicySummary: "\u0E2B\u0E49\u0E32\u0E21 Shared VPS / Proxy \u0E2B\u0E23\u0E37\u0E2D\u0E01\u0E32\u0E23\u0E43\u0E0A\u0E49 IP \u0E40\u0E14\u0E35\u0E22\u0E27\u0E01\u0E31\u0E19\u0E04\u0E27\u0E1A\u0E04\u0E38\u0E21\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E2B\u0E25\u0E32\u0E22\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07 (Account Management)",
-    redMustReadWarning: "\u0E08\u0E33\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E49\u0E2D\u0E07\u0E2D\u0E48\u0E32\u0E19: \u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E1B\u0E23\u0E30\u0E40\u0E20\u0E17 Drawdown \u0E02\u0E2D\u0E07\u0E41\u0E1C\u0E19\u0E17\u0E35\u0E48\u0E16\u0E37\u0E2D (Intraday vs EOD vs Static) \u0E41\u0E25\u0E30\u0E01\u0E0E Best-Day % \u0E01\u0E48\u0E2D\u0E19\u0E01\u0E14\u0E40\u0E1A\u0E34\u0E01\u0E40\u0E07\u0E34\u0E19\u0E43\u0E19 Dashboard \u0E02\u0E2D\u0E07 MFFU \u0E17\u0E38\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07",
-    vpsBannedOverUsd: null,
-    safeSyncChannels: ["PROJECTX_API", "MANUAL_XLSX"],
-    matchKeywords: ["mffu", "myfundedfutures", "my funded futures"]
-  }
-];
 
 // src/utils/liveAudioUtils.ts
 function stripMarkdownForSpeech(text) {
@@ -7806,7 +8884,29 @@ ${safeChart}` : ""}${SAFE_HARBOR_REMINDER}`;
   app2.use("/api", createRiskSuperviseRouter({ resolveDeskAiAccess, checkDistributedRateLimit }));
   app2.use("/api", createComexBridgeRouter({ fetchLiveSpotQuote }));
   app2.use("/api", createSiteTrafficRouter({ defaultSite: "desk" }));
-  app2.use("/api", createTelegramAlertsRouter({ checkDistributedRateLimit }));
+  app2.use("/api", createTelegramAlertsRouter({
+    checkDistributedRateLimit,
+    askRiskAi: async ({ question, lang, snapshot }) => {
+      const apiKey = getPlatformGeminiKey();
+      if (!apiKey) return null;
+      const ai = createGoogleAiClient(apiKey);
+      const activeAcc = snapshot?.accounts.find((a) => a.portId === snapshot.activePortId) ?? snapshot?.accounts[0];
+      const ctx = activeAcc ? `Active account: ${activeAcc.accountName} | Daily DD: ${activeAcc.dailyDdPct.toFixed(2)}% / ${activeAcc.dailyDdLimitPct}% | Overall DD: ${activeAcc.overallDdPct.toFixed(2)}% / ${activeAcc.overallDdLimitPct}% | Feed: ${activeAcc.provider}` : "No portfolio snapshot synced.";
+      const systemInstruction = lang === "th" ? "\u0E04\u0E38\u0E13\u0E04\u0E37\u0E2D TallyNX AI Risk Brain \u0E1C\u0E39\u0E49\u0E0A\u0E48\u0E27\u0E22\u0E14\u0E49\u0E32\u0E19\u0E27\u0E34\u0E19\u0E31\u0E22\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07\u0E41\u0E25\u0E30\u0E01\u0E0E\u0E01\u0E2D\u0E07\u0E17\u0E38\u0E19 Prop Firm \u0E41\u0E1A\u0E1A Non-Custodial \u0E15\u0E2D\u0E1A\u0E01\u0E23\u0E30\u0E0A\u0E31\u0E1A \u0E0A\u0E31\u0E14\u0E40\u0E08\u0E19 \u0E40\u0E1B\u0E47\u0E19\u0E20\u0E32\u0E29\u0E32\u0E44\u0E17\u0E22 \u0E2B\u0E49\u0E32\u0E21\u0E43\u0E2B\u0E49\u0E2A\u0E31\u0E0D\u0E0D\u0E32\u0E13\u0E0B\u0E37\u0E49\u0E2D/\u0E02\u0E32\u0E22 \u0E08\u0E38\u0E14\u0E40\u0E02\u0E49\u0E32\u0E2D\u0E2D\u0E01 \u0E2B\u0E23\u0E37\u0E2D\u0E23\u0E31\u0E1A\u0E23\u0E2D\u0E07\u0E1C\u0E25\u0E15\u0E2D\u0E1A\u0E41\u0E17\u0E19\u0E40\u0E14\u0E47\u0E14\u0E02\u0E32\u0E14" : "You are TallyNX AI Risk Brain, a concise non-custodial prop-firm risk discipline assistant. Never give buy/sell trade signals, entry/exit targets, or profit guarantees.";
+      const resp = await ai.models.generateContent({
+        model: GEMINI_FLASH_LITE_31,
+        contents: `${ctx}
+
+Trader question: ${question}`,
+        config: {
+          systemInstruction,
+          maxOutputTokens: 450,
+          temperature: 0.3
+        }
+      });
+      return resp.text?.trim() || null;
+    }
+  }));
   app2.all("/api/*", (_req, res) => {
     res.status(404).json({ ok: false, error: "API route not found" });
   });
