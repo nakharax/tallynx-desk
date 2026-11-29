@@ -141,6 +141,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         keywords: 'display appearance theme language branding privacy currency' },
       { tab: 'keys', subtitle: t('Gemini, Codex, OpenRouter and Databento credentials', 'คีย์และการเชื่อมต่อ Gemini, Codex, OpenRouter และ Databento'),
         keywords: 'ai & keys api keys byok gemini codex oauth openrouter databento' },
+      { tab: 'alerts', subtitle: t('BYOK Telegram bot & browser risk/news alerts', 'แจ้งเตือน Drawdown และข่าวแดงผ่านบอท Telegram (BYOK) และเบราว์เซอร์'),
+        keywords: 'alerts telegram bot notification drawdown news blackout browser guardrails' },
       { tab: 'accounts', subtitle: t('Switch or manage workspace accounts', 'สลับหรือจัดการบัญชีในพื้นที่ทำงาน'),
         keywords: 'accounts portfolio ports manage' },
       { tab: 'sync', subtitle: t('Cloud backups and the MT5 Bridge', 'สำรองข้อมูลบนคลาวด์และเชื่อมต่อ MT5'),

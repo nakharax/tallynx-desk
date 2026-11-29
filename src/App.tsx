@@ -218,6 +218,7 @@ import {
   detectBehavioralGuardrails,
   resolveTelemetryStreamMode,
 } from './utils/realtimeGuardrails';
+import { useDeskAlerts } from './hooks/useDeskAlerts';
 import type { QuantPortfolioInput } from './utils/quantSupervisionEngine';
 import { findMatchingPropFirm } from './utils/propFirmCatalog';
 import {
@@ -3340,6 +3341,45 @@ export default function App() {
     updatePilotPorts,
   ]);
 
+  const parsedLiveLastSyncMs = liveMonitorState.lastSyncAt ? Date.parse(liveMonitorState.lastSyncAt) : NaN;
+  const liveFeedForAlerts = useMemo(
+    () => ({
+      provider: liveMonitorState.provider,
+      connected: liveMonitorState.connected,
+      reconnectRequired: liveMonitorState.reconnectRequired,
+      error: liveMonitorState.error,
+      floatingPnlUsd: liveMonitorState.floatingPnl ?? floatingPnlUsd,
+      lastSyncAt: Number.isFinite(parsedLiveLastSyncMs) ? parsedLiveLastSyncMs : null,
+    }),
+    [
+      liveMonitorState.provider,
+      liveMonitorState.connected,
+      liveMonitorState.reconnectRequired,
+      liveMonitorState.error,
+      liveMonitorState.floatingPnl,
+      floatingPnlUsd,
+      parsedLiveLastSyncMs,
+    ],
+  );
+
+  const deskAlerts = useDeskAlerts({
+    uid: firebaseUid,
+    lang: deskLang,
+    accountName: activePort?.name || state.activePort || 'Desk',
+    portId: state.activePort,
+    todayIso: today,
+    firmId: activeFirmId,
+    dailyDrawdownUsedPct: telemetry.dailyDrawdownUsedPct,
+    dailyDrawdownUsedUsd: liveMonitorState.dailyLossUsedUsd ?? telemetry.dailyDrawdownUsedUsd,
+    dailyDrawdownLimitUsd:
+      liveMonitorState.provider === 'NONE'
+        ? telemetry.dailyDrawdownLimitUsd
+        : liveMonitorState.dailyLossLimitUsd,
+    behavioralAlerts,
+    liveFeed: liveFeedForAlerts,
+    privacyMasked: state.privacyMasked,
+  });
+
   const showRiskSupervisionPortfolio = Boolean(activePort) && !state.privacyMasked &&
     canFallbackToUsdWorkspace(liveMonitorState.currency) && canFallbackToUsdWorkspace(shieldCurrency);
   const riskSupervisionPortfolio = useMemo<QuantPortfolioInput | undefined>(() => {
@@ -5018,6 +5058,7 @@ export default function App() {
                 mt5ConfiguredCount={brokerConnectionCounts.mt5Configured}
                 fundedNextConnectedCount={brokerConnectionCounts.fundedNextConnected}
                 fundedNextReconnectCount={brokerConnectionCounts.fundedNextReconnect}
+                deskAlerts={deskAlerts}
               />
             )}
           </React.Suspense>

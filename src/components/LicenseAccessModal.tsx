@@ -345,6 +345,7 @@ export const LicenseAccessModal: React.FC<LicenseAccessModalProps> = ({
                   <li>{t('Unlimited 3-TP calculator and the 4-leg calculator', 'เครื่องคำนวณ 3-TP แบบไม่จำกัดและเครื่องคำนวณ 4 ไม้')}</li>
                   <li>{t('Local MT5 .xlsx Autopsy', 'วิเคราะห์รายงาน MT5 .xlsx ย้อนหลังบนเครื่อง')}</li>
                   <li>{t('12-Gate pre-trade checklist', 'เช็กลิสต์ 12-Gate ก่อนเทรด')}</li>
+                  <li>{t('Real-time drawdown, guardrail & macro news alerts via BYOK Telegram Bot and browser', 'แจ้งเตือน Drawdown, วินัยการเทรด และข่าวแดงแบบเรียลไทม์ผ่าน Telegram Bot (BYOK) และเบราว์เซอร์')}</li>
                 </ul>
               </div>
               <div data-tier="pro">
@@ -353,7 +354,6 @@ export const LicenseAccessModal: React.FC<LicenseAccessModalProps> = ({
                   <li>{t('Read-only auto-sync via Live MT5 Bridge or FundedNext MCP on eligible accounts', 'ซิงก์แบบอ่านอย่างเดียวอัตโนมัติผ่าน Live MT5 Bridge หรือ FundedNext MCP สำหรับบัญชีที่รองรับ')}</li>
                   <li>{t('Multi-account cloud sync across devices', 'ซิงก์หลายบัญชีผ่านคลาวด์ข้ามอุปกรณ์')}</li>
                   <li>{t('AI Behavioral Coach for reviewing journal patterns and risk', 'โค้ช AI ช่วยทบทวนพฤติกรรมและความเสี่ยงจากสมุดบันทึก')}</li>
-                  <li>{t('Real-time drawdown and news alerts via Telegram and browser are planned', 'มีแผนเพิ่มการแจ้งเตือน Drawdown และข่าวสำคัญแบบเรียลไทม์ผ่าน Telegram และเบราว์เซอร์')}</li>
                 </ul>
               </div>
             </div>

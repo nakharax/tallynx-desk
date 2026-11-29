@@ -209,7 +209,7 @@ export const DESK_I18N: Record<
       propRules: string;
       settings: string;
     };
-    settingsTabs: Record<'display' | 'keys' | 'accounts' | 'sync', string>;
+    settingsTabs: Record<'display' | 'keys' | 'alerts' | 'accounts' | 'sync', string>;
     topbar: {
       accounts: string;
       addPort: string;
@@ -353,7 +353,7 @@ export const DESK_I18N: Record<
       propRules: 'PropRules',
       settings: 'Settings',
     },
-    settingsTabs: { display: 'Display', keys: 'AI & Keys', accounts: 'Accounts', sync: 'Sync' },
+    settingsTabs: { display: 'Display', keys: 'AI & Keys', alerts: 'Alerts', accounts: 'Accounts', sync: 'Sync' },
     topbar: {
       accounts: 'Accounts',
       addPort: '+ Port',
@@ -497,7 +497,7 @@ export const DESK_I18N: Record<
       propRules: 'กฎกองทุน',
       settings: 'ตั้งค่า',
     },
-    settingsTabs: { display: 'การแสดงผล', keys: 'AI และคีย์', accounts: 'บัญชี', sync: 'การซิงก์' },
+    settingsTabs: { display: 'การแสดงผล', keys: 'AI และคีย์', alerts: 'การแจ้งเตือน', accounts: 'บัญชี', sync: 'การซิงก์' },
     topbar: {
       accounts: 'พอร์ต',
       addPort: '+ พอร์ต',
