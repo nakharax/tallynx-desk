@@ -2480,7 +2480,7 @@ export const GHR_V32_SIZING_MATRIX: CanonicalSizingRow[] = [
     badgeText: 'พอร์ต 3 Funded',
   },
   {
-    accountSizeLabel: '$6,000 Evaluation (#14370024 / #14359161)',
+    accountSizeLabel: '$6,000 Evaluation (#DEMO-001 / #DEMO-002)',
     capsLabel: 'เป้าสอบ $480 (5 วัน) · $300 Daily · $600 Buffer',
     totalIdeaLotLabel: '0.12 Lot (3 × 0.04 Lot)',
     riskPerIdeaLabel: 'Risk $120.00 (2.0% on $6k) · Full +$96 · TL +$64',
@@ -3165,40 +3165,43 @@ export function generateLocalTacticalPlan(
     `1. **สถานะพอร์ตและเป้าหมาย (${acc.accountType === 'PERSONAL' ? 'พอร์ตส่วนตัว' : 'Prop Firm'})**: Balance ${fmtUSD(acc.balance)} (กำไรสะสม ${fmtUSD(acc.profit, true)} / เป้า ${fmtUSD(acc.targetProfit)}) · วันเทรด ${acc.currentDays}/${acc.minDays} วัน`,
   ];
 
+  const remainingDays = Math.max(0, (acc.minDays ?? 0) - (acc.currentDays ?? 0));
+
   if (acc.rem > 0) {
     lines.push(
-      `   • ขาดกำไรอีก **${fmtUSD(acc.rem)}** → ต้องการชนะ **Full 3 ไม้ อีก ${fullSweepNeeded} ครั้ง** (+${fmtUSD(calc.fullSweepUsd)}/ครั้ง) หรือ **Trailing Lock อีก ${tlNeeded} ครั้ง** (+${fmtUSD(calc.tlHitUsd)}/ครั้ง)`
+      `   • ส่วนต่างถึงเป้าหมายเชิงคณิตศาสตร์: **${fmtUSD(acc.rem)}** (เทียบเท่า ${fullSweepNeeded} รอบจำลอง Full 3 ไม้ ที่ +${fmtUSD(calc.fullSweepUsd)}/รอบ หรือ ${tlNeeded} รอบจำลอง Trailing Lock ที่ +${fmtUSD(calc.tlHitUsd)}/รอบ · วันเทรดคงเหลืออย่างน้อย ${remainingDays} วัน)`
     );
   } else if (acc.accountType === 'PERSONAL') {
     lines.push(
-      `   • ถึงเป้าหมายสะสมแล้ว! สามารถถอนกำไรบางส่วนหรือปรับเป้าสะสมใหม่และคงวินัย 12-Gate ต่อเนื่อง`
+      `   • ยอดสะสมแตะระดับเป้าหมายที่ตั้งไว้แล้ว (วันเทรดบันทึกแล้ว ${acc.currentDays}/${acc.minDays} วัน) — สามารถทบทวนแผนความเสี่ยงและเช็กลิสต์ 12-Gate ตามเงื่อนไขของตนเอง`
     );
   } else {
     lines.push(
-      `   • ผ่านเป้าหมายกำไรแล้ว! หากวันเทรดยังไม่ครบ (${acc.currentDays}/${acc.minDays} วัน) ให้เปิดเพียง 0.01 Lot วันละ 1 ไม้เพื่อรักษาหน้าตัก`
+      `   • ยอดสะสมแตะระดับเป้าหมายเชิงคณิตศาสตร์แล้ว (${fmtUSD(acc.profit, true)} / ${fmtUSD(acc.targetProfit)}) · วันเทรดบันทึกแล้ว ${acc.currentDays}/${acc.minDays} วัน (คงเหลือ ${remainingDays} วันตามเกณฑ์ขั้นต่ำของรอบ — โปรดตรวจสอบเงื่อนไขวันเทรดขั้นต่ำในกฎทางการของกองทุน)`
     );
   }
 
   lines.push(
-    `2. **แผนเข้าออเดอร์ GHR v3.2 (3-TP + Trailing Lock · ${state.calcDir} LIMIT @ ${calc.validEntry.toFixed(2)})**:`,
+    `2. **ข้อมูลจำลองแผน GHR v3.2 (3-TP + Trailing Lock · ${state.calcDir} LIMIT @ ${calc.validEntry.toFixed(2)})**:`,
     `   • **ขนาดสัญญา 3 ไม้ (1 Idea)**: **${calc.lotLeg} Lot × 3 ไม้** (รวม ${v32Ladder.totalLot.toFixed(2)} Lot · Risk ${fmtUSD(calc.risk)}) | SL = ${calc.slPrice} (-1.00R) | TP1 = ${calc.tp1Price} (+400p) | TP2 = ${calc.tp2Price} (+800p · ย้าย SL ไม้ 3 ไป ${calc.tp1Price} ล็อกกำไรสุทธิ +0.533R = +${fmtUSD(calc.tlHitUsd)}) | TP3 = ${calc.tp3Price} (+1,200p · Full Sweep +0.80R = +${fmtUSD(calc.fullSweepUsd)})`,
     `   • **สมการค่าคาดหวัง 5 สถานะ (GHR v3.2 Expectancy)**: **E_net[R] = ${expV32.netExpectancyR >= 0 ? '+' : ''}${expV32.netExpectancyR.toFixed(3)}R (${fmtUSD(expV32.expectedUsdPerIdea, true)}/Idea)** · โอกาสล็อกกำไรสุทธิ (State 3+4) = **${expV32.positiveLockProbPct}%**`,
     `   • **ด่านตรวจ 12-Gate Fail-Closed Protocol**: **ผ่าน ${twelveEval.passedCount}/12 ข้อ** | เช็กลิสต์ 5 ประตู: **${gatesChecked}/5 ข้อ**`
   );
 
   if (cons.hasConsistencyCap) {
+    const capReferenceUsd = +(Math.max(acc.targetProfit || 0, cons.totalProfit || 0) * (cons.capPct / 100)).toFixed(2);
     lines.push(
-      `3. **แผนคุมกฎ ${cons.capPct}% Consistency Rule**:`,
+      `3. **สถานะกฎความสม่ำเสมอ ${cons.capPct}% Consistency Rule**:`,
       cons.isPass
-        ? `   • ผ่านเกณฑ์ ${cons.capPct}% เรียบร้อย (กำไรรวม ${fmtUSD(cons.totalProfit)} · วันสูงสุด ${cons.bestDayPct.toFixed(1)}%) ยอดถอนสุทธิ **${fmtTHB(cons.netPayoutThb)} (${fmtUSD(cons.netPayoutUsd)})**`
+        ? `   • สัดส่วนอยู่ในเกณฑ์ ${cons.capPct}% (กำไรรวม ${fmtUSD(cons.totalProfit)} · วันสูงสุด ${cons.bestDayPct.toFixed(1)}%) ยอดคำนวณส่วนแบ่ง **${fmtTHB(cons.netPayoutThb)} (${fmtUSD(cons.netPayoutUsd)})**`
         : cons.bestDayPct > cons.capPct
-        ? `   • วันสูงสุดคิดเป็น ${cons.bestDayPct.toFixed(1)}% (เกิน ${cons.capPct}%) แนะนำให้กระจายเก็บกำไรในวันถัดไปเพิ่มอีกอย่างน้อย **+${fmtUSD(cons.extraProfitNeeded)}** เพื่อให้ยอดรวมแตะ ${fmtUSD(cons.minTotalNeeded)}`
-        : `   • แนะนำคุมกำไรต่อวันให้อยู่ในกรอบ **$${Math.round(calc.fullSweepUsd)}–$${Math.round(calc.fullSweepUsd + calc.tlHitUsd)}** ต่อวัน (เช่น 1 Full + 1 TL) สม่ำเสมอ ${activeAccount?.minDays ?? 3} วันทำการ เพื่อผ่านกฎ ${cons.capPct}% แบบปลอดภัย`
+        ? `   • สัดส่วนวันสูงสุดปัจจุบันอยู่ที่ ${cons.bestDayPct.toFixed(1)}% (สูงกว่าเพดาน ${cons.capPct}%) — เชิงคณิตศาสตร์ต้องมียอดสะสมรวมอย่างน้อย ${fmtUSD(cons.minTotalNeeded)} (ส่วนต่าง **+${fmtUSD(cons.extraProfitNeeded)}**) เพื่อให้สัดส่วนวันสูงสุดลดลงต่ำกว่าเกณฑ์`
+        : `   • เพดานเชิงคณิตศาสตร์ต่อวันตามกฎ ${cons.capPct}% เทียบเป้าหมายปัจจุบันอยู่ที่ **≤ ${fmtUSD(capReferenceUsd)}/วัน** (วันเทรดขั้นต่ำ ${activeAccount?.minDays ?? 3} วันทำการ)`
     );
   } else {
     lines.push(
       `3. **สรุปรอบกำไรพอร์ตส่วนตัว (Personal Live · ${cons.profitSplitPct}% Split)**:`,
-      `   • พอร์ตส่วนตัวไม่มีเพดาน % รายวัน — กำไรสะสมรอบนี้ **${fmtUSD(cons.totalProfit)}** คิดเป็นยอดรับสุทธิ **${fmtTHB(cons.netPayoutThb)} (${fmtUSD(cons.netPayoutUsd)})**`
+      `   • พอร์ตส่วนตัวไม่มีเพดาน % รายวัน — กำไรสะสมรอบนี้ **${fmtUSD(cons.totalProfit)}** คิดเป็นยอดคำนวณสุทธิ **${fmtTHB(cons.netPayoutThb)} (${fmtUSD(cons.netPayoutUsd)})**`
     );
   }
 
@@ -3243,6 +3246,11 @@ export function generateLocalTacticalPlan(
       lines.push(`   • Guardrail: ${pageSnapshot.guardrailAlertsSummary}`);
     }
   }
+
+  lines.push(
+    '',
+    '⚠️ *Safe Harbor Notice: สรุปเชิงคณิตศาสตร์และวินัยความเสี่ยงเพื่อการศึกษาเท่านั้น ไม่ใช่คำแนะนำการลงทุนหรือสัญญาณซื้อขาย (Educational risk math only — not financial advice or a trade signal).*'
+  );
 
   return lines.join('\n');
 }

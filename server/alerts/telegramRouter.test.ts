@@ -648,3 +648,123 @@ test('GET /api/alerts/telegram/cron-briefing fails closed without CRON_SECRET an
   });
 });
 
+test('DELETE /api/alerts/telegram/unlink and purgeUserData delete tallynx:tg:snap:<hash> from memory and Redis', async () => {
+  const kvStore = new Map<string, string>();
+  const deletedKeys: string[] = [];
+  const sentMessages: Array<Record<string, unknown>> = [];
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith('https://mock-redis.local/set/')) {
+      const keyPart = decodeURIComponent(url.slice('https://mock-redis.local/set/'.length).split('?')[0] ?? '');
+      kvStore.set(keyPart, String(init?.body ?? ''));
+      return new Response(JSON.stringify({ result: 'OK' }), { status: 200 });
+    }
+    if (url.startsWith('https://mock-redis.local/get/')) {
+      const keyPart = decodeURIComponent(url.slice('https://mock-redis.local/get/'.length));
+      return new Response(JSON.stringify({ result: kvStore.get(keyPart) ?? null }), { status: 200 });
+    }
+    if (url.startsWith('https://mock-redis.local/del/')) {
+      const keyPart = decodeURIComponent(url.slice('https://mock-redis.local/del/'.length));
+      kvStore.delete(keyPart);
+      deletedKeys.push(keyPart);
+      return new Response(JSON.stringify({ result: 1 }), { status: 200 });
+    }
+    if (url.startsWith('https://mock-redis.local/sadd/') || url.startsWith('https://mock-redis.local/srem/')) {
+      return new Response(JSON.stringify({ result: 1 }), { status: 200 });
+    }
+    if (url.endsWith('/sendMessage')) {
+      sentMessages.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 404 } }), { status: 200 });
+  };
+
+  const service = createTelegramAlertsService({
+    env: {
+      TELEGRAM_BOT_TOKEN: VALID_TOKEN,
+      TELEGRAM_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      UPSTASH_REDIS_REST_URL: 'https://mock-redis.local',
+      UPSTASH_REDIS_REST_TOKEN: 'mock-redis-token',
+    },
+    verifyFirebaseCaller: async (authHeader) => (authHeader === 'Bearer u-erase' ? { uid: 'uid-erase-1' } : null),
+    fetchImpl: mockFetch,
+  });
+
+  await withServer(service.router, async (baseUrl) => {
+    // Pair account
+    const lt = await fetch(`${baseUrl}/api/alerts/telegram/link-token`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer u-erase' },
+    });
+    const { deepLink } = (await lt.json()) as { deepLink: string };
+    const startParam = new URL(deepLink).searchParams.get('start')!;
+    await fetch(`${baseUrl}/api/alerts/telegram/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': WEBHOOK_SECRET },
+      body: JSON.stringify({ update_id: 901, message: { text: `/start ${startParam}`, chat: { id: 555666777 } } }),
+    });
+
+    // Sync a portfolio snapshot
+    const syncResp = await fetch(`${baseUrl}/api/alerts/telegram/sync-snapshot`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer u-erase',
+      },
+      body: JSON.stringify({
+        activePortId: 'port-1',
+        lang: 'en',
+        accounts: [
+          {
+            portId: 'port-1',
+            accountName: 'Erase Test 50K',
+            balanceUsd: 50000,
+            equityUsd: 50000,
+            floatingPnlUsd: 0,
+            dailyDdPct: 0,
+            dailyDdLimitPct: 5,
+            overallDdPct: 0,
+            overallDdLimitPct: 10,
+            dailyLossUsedUsd: 0,
+            dailyLossLimitUsd: 2500,
+            provider: 'LIVE_BRIDGE',
+            connected: true,
+            lastSyncAtMs: Date.now(),
+          },
+        ],
+      }),
+    });
+    assert.equal(syncResp.status, 200);
+    const snapKey = [...kvStore.keys()].find((k) => k.startsWith('tallynx:tg:snap:'));
+    assert.ok(snapKey, 'Expected tallynx:tg:snap:<hash> key to be written to Redis');
+
+    // Unlink -> must remove both pairing and snapshot from memory and Redis
+    const unlinkResp = await fetch(`${baseUrl}/api/alerts/telegram/unlink`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer u-erase' },
+    });
+    assert.equal(unlinkResp.status, 200);
+    assert.equal(kvStore.has(snapKey!), false);
+    assert.ok(deletedKeys.includes(snapKey!));
+
+    // Verify /status webhook no longer sees the erased snapshot in memory
+    sentMessages.length = 0;
+    await fetch(`${baseUrl}/api/alerts/telegram/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': WEBHOOK_SECRET },
+      body: JSON.stringify({ update_id: 902, message: { text: '/status', chat: { id: 555666777 } } }),
+    });
+    assert.ok(String(sentMessages[0]?.text).includes('No portfolio telemetry snapshot synced yet'));
+
+    // Re-pair and verify purgeUserData helper works directly
+    await fetch(`${baseUrl}/api/alerts/telegram/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': WEBHOOK_SECRET },
+      body: JSON.stringify({ update_id: 903, message: { text: `/start ${startParam}`, chat: { id: 555666777 } } }),
+    });
+    const purgeResult = await service.purgeUserData('uid-erase-1');
+    assert.deepEqual(purgeResult, { unlinked: true, snapshotCleared: true });
+  });
+});
+
+

@@ -536,7 +536,7 @@ export function createDecisionGenAIClient(apiKey: string): GoogleGenAI {
       apiVersion: 'v1beta',
       timeout: 7_000,
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': 'tallynx-desk/5.7.0',
       },
     },
   });

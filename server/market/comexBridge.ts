@@ -26,7 +26,7 @@ const TIMEFRAME_CONFIG = {
 
 const DATABENTO_NOTES: Record<DatabentoStatus, string> = {
   public: 'Strict Real-Tick Mode: Yahoo Finance GC=F fallback is disabled. Add your personal Databento API key (GLBX.MDP3) to load official COMEX gold futures bars.',
-  used: 'GC bars are loaded from your official Databento GLBX.MDP3 feed paired with live Swissquote XAU/USD institutional BBO.',
+  used: 'GC bars are loaded from your official Databento GLBX.MDP3 feed paired with Public Reference BBO (Swissquote) for XAU/USD.',
   'invalid-key': 'The Databento key format is invalid. Provide a valid Databento API key to load official GLBX.MDP3 bars.',
   'access-denied': 'Databento denied access to GLBX.MDP3 GC history. Verify your Databento key and CME Globex entitlement.',
   empty: 'Databento returned no usable GC bars for the requested timeframe window.',
@@ -216,8 +216,8 @@ export function createComexBridgeRouter({ fetchLiveSpotQuote }: ComexBridgeDeps)
           ok: false,
           strictRealTick: true,
           databentoStatus: 'used',
-          databentoNote: 'Official Swissquote XAU/USD spot quote is temporarily unavailable.',
-          error: 'Official Swissquote XAU/USD spot quote is temporarily unavailable.',
+          databentoNote: 'Public Reference BBO (Swissquote) XAU/USD spot quote is temporarily unavailable.',
+          error: 'Public Reference BBO (Swissquote) XAU/USD spot quote is temporarily unavailable.',
         });
         return;
       }
@@ -232,7 +232,7 @@ export function createComexBridgeRouter({ fetchLiveSpotQuote }: ComexBridgeDeps)
         databentoUsed: true,
         databentoStatus: 'used',
         databentoNote: DATABENTO_NOTES.used,
-        dataSource: 'Databento GLBX.MDP3 (BYOK) + Swissquote XAU/USD BBO',
+        dataSource: 'Databento GLBX.MDP3 (BYOK) + Public Reference BBO (Swissquote)',
       }));
     } catch {
       res.status(422).json({

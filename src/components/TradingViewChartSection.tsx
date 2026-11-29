@@ -168,12 +168,37 @@ const SingleTradingViewEmbed: React.FC<SingleTradingViewEmbedProps> = ({
     widgetWrap.style.inset = '0';
     widgetWrap.style.width = '100%';
     widgetWrap.style.height = '100%';
+    widgetWrap.style.display = 'flex';
+    widgetWrap.style.flexDirection = 'column';
 
     const widgetInner = document.createElement('div');
     widgetInner.className = 'tradingview-widget-container__widget';
     widgetInner.style.width = '100%';
-    widgetInner.style.height = '100%';
+    widgetInner.style.flex = '1 1 auto';
+    widgetInner.style.minHeight = '0';
     widgetWrap.appendChild(widgetInner);
+
+    const copyright = document.createElement('div');
+    copyright.className = 'tradingview-widget-copyright';
+    copyright.style.fontSize = '11px';
+    copyright.style.lineHeight = '22px';
+    copyright.style.padding = '0 10px';
+    copyright.style.textAlign = 'right';
+    copyright.style.opacity = '0.8';
+    copyright.style.flexShrink = '0';
+    const attributionLink = document.createElement('a');
+    attributionLink.href = 'https://www.tradingview.com/';
+    attributionLink.rel = 'noopener nofollow';
+    attributionLink.target = '_blank';
+    attributionLink.style.color = 'inherit';
+    attributionLink.style.textDecoration = 'underline';
+    attributionLink.textContent = deskText(
+      lang,
+      'Track all markets on TradingView',
+      'ติดตามทุกตลาดบน TradingView'
+    );
+    copyright.appendChild(attributionLink);
+    widgetWrap.appendChild(copyright);
 
     const script = document.createElement('script');
     script.type = 'text/javascript';

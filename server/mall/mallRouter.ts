@@ -128,7 +128,7 @@ export function createMallRouter(options: {
   ): Promise<{ uid?: string; derivedHandle?: string; authenticatedBy: 'firebase' | 'bridge_key' } | null> {
     const caller = await options.verifyUser(req.headers.authorization).catch(() => null);
     if (caller) {
-      const base = caller.email ? caller.email.split('@')[0] : caller.displayName || `trader_${caller.uid.slice(0, 8)}`;
+      const base = caller.displayName?.trim() || `trader_${caller.uid.slice(0, 6)}`;
       return { uid: caller.uid, derivedHandle: mallHandle(base), authenticatedBy: 'firebase' };
     }
     const bridgeKey = readBridgeKey(req);

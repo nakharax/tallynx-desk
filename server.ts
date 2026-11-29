@@ -338,7 +338,29 @@ function saveLiveBridgeFeed(apiKey: string, entry: LiveBridgeFeedEntry): void {
   try {
     const disk = readLiveBridgeStoreFromDisk();
     disk[keyHash] = entry;
-    fs.writeFileSync(LIVE_BRIDGE_STORE_PATH, JSON.stringify(disk), 'utf8');
+    fs.writeFileSync(LIVE_BRIDGE_STORE_PATH, JSON.stringify(disk), { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // ignore read-only fs errors
+  }
+}
+
+function deleteLiveBridgeFeedsByKeyHashes(keyHashes: readonly string[]): void {
+  if (keyHashes.length === 0) return;
+  for (const keyHash of keyHashes) {
+    liveBridgeMemoryStore.delete(keyHash);
+  }
+  try {
+    const disk = readLiveBridgeStoreFromDisk();
+    let changed = false;
+    for (const keyHash of keyHashes) {
+      if (Object.hasOwn(disk, keyHash)) {
+        delete disk[keyHash];
+        changed = true;
+      }
+    }
+    if (changed) {
+      fs.writeFileSync(LIVE_BRIDGE_STORE_PATH, JSON.stringify(disk), { encoding: 'utf8', mode: 0o600 });
+    }
   } catch {
     // ignore read-only fs errors
   }
@@ -462,7 +484,7 @@ async function probeSinglePropFirm(
   };
 
   propRulesProbeCache.set(firm.id, {
-    expiresAt: Date.now() + 60 * 1000,
+    expiresAt: Date.now() + 1_800_000,
     data: result,
   });
 
@@ -699,7 +721,7 @@ export function createApp() {
           spreadPips: calculateSpreadPips(symbol, prof.bid, prof.ask),
           volume: 0,
           tsMs,
-          source: 'Swissquote Institutional BBO',
+          source: 'Public Reference BBO (Swissquote)',
           sourceKind: 'SWISSQUOTE_BBO',
           latencyMs: Math.max(0, nowMs - startedAt),
         };
@@ -789,9 +811,12 @@ export function createApp() {
       const startedAt = Date.now();
       const tdSymbol = toTwelveDataSymbol(symbol);
       const url = new URL('https://api.twelvedata.com/quote');
-      url.search = new URLSearchParams({ symbol: tdSymbol, apikey: apiKey }).toString();
+      url.search = new URLSearchParams({ symbol: tdSymbol }).toString();
       const resp = await fetch(url, {
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          Authorization: `apikey ${apiKey}`,
+        },
         signal: AbortSignal.timeout(5000),
         cache: 'no-store',
         redirect: 'error',
@@ -836,10 +861,12 @@ export function createApp() {
         symbol: tdSymbol,
         interval,
         outputsize: '120',
-        apikey: apiKey,
       }).toString();
       const resp = await fetch(url, {
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          Authorization: `apikey ${apiKey}`,
+        },
         signal: AbortSignal.timeout(8000),
         cache: 'no-store',
         redirect: 'error',
@@ -895,7 +922,7 @@ export function createApp() {
     }
   }
 
-  /** Strictly legal official spot quote resolver (Binance Official BookTicker + Swissquote Institutional BBO only). */
+  /** Spot quote resolver (Binance Official BookTicker + Public Reference BBO (Swissquote)). */
   async function fetchLiveSpotQuote(rawSym: string): Promise<LiveSpotQuoteResult | null> {
     const sym = normalizeMarketSymbol(rawSym);
     if (sym === 'BTCUSD') {
@@ -950,7 +977,7 @@ export function createApp() {
       }
     }
 
-    // 4. Official Swissquote Public Institutional BBO for XAUUSD / FX majors
+    // 4. Public Reference BBO (Swissquote) for XAUUSD / FX majors
     const pair = SWISSQUOTE_PAIRS[symbol];
     if (pair) {
       const sqTick = await fetchSwissquoteBbo(pair[0], pair[1]);
@@ -2095,7 +2122,7 @@ export function createApp() {
         summary: summary || blueprint.executionPlaybook || `${blueprint.primarySymbol} MT5 Verified Setup`,
         priceUsd,
         sellerUid: caller.uid,
-        sellerName: String(body.sellerName || caller.email.split('@')[0] || 'Verified Trader').slice(0, 48),
+        sellerName: String(body.sellerName || caller.displayName?.trim() || `trader_${caller.uid.slice(0, 6)}`).slice(0, 48),
         verificationChannel,
         brokerName,
         brokerServer: brokerServer || brokerName,
@@ -3085,14 +3112,14 @@ ${safeChart ? `\n=== Live Chart Context ===\n${safeChart}` : ''}${SAFE_HARBOR_RE
       return;
     }
     const email = caller.email?.trim() || undefined;
-    const displayName = caller.displayName?.trim() || (email ? email.split('@')[0] : undefined);
-    const rawBase = (email ? email.split('@')[0] : displayName || `trader_${caller.uid.slice(0, 8)}`)
+    const displayName = caller.displayName?.trim() || undefined;
+    const rawBase = (displayName || `trader_${caller.uid.slice(0, 6)}`)
       .normalize('NFKC')
       .toLowerCase()
       .replace(/[^a-z0-9_]+/g, '_')
       .replace(/^_+|_+$/g, '')
       .slice(0, 32);
-    const handle = `@${rawBase || `trader_${caller.uid.slice(0, 8)}`}`;
+    const handle = `@${rawBase || `trader_${caller.uid.slice(0, 6)}`}`;
     const expSec = Math.floor(Date.now() / 1000) + 300;
     const ssoToken = signSsoPayload({
       handle,
@@ -3300,11 +3327,50 @@ ${safeChart ? `\n=== Live Chart Context ===\n${safeChart}` : ''}${SAFE_HARBOR_RE
     });
   });
 
+  // Self-Service Account & Server Data Erasure (PDPA / GDPR)
+  app.delete('/api/account/erase', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await verifyFirebaseBearerToken(req.headers.authorization, false);
+    if (!caller) {
+      res.status(401).json({ ok: false, code: 'AUTH_REQUIRED', error: 'Verified Firebase Bearer token required.' });
+      return;
+    }
+
+    const telegramPurge = await telegramAlertsService.purgeUserData(caller.uid);
+    const ownedKeyHashes: string[] = [];
+    for (const [keyHash, ownerUid] of bridgeKeyOwners.entries()) {
+      if (ownerUid === caller.uid) {
+        ownedKeyHashes.push(keyHash);
+        bridgeKeyOwners.delete(keyHash);
+      }
+    }
+    deleteLiveBridgeFeedsByKeyHashes(ownedKeyHashes);
+
+    const mallPrefix = `${caller.uid}:`;
+    let mallSnapshotsRemoved = 0;
+    for (const key of connectedMallSnapshots.keys()) {
+      if (key.startsWith(mallPrefix)) {
+        connectedMallSnapshots.delete(key);
+        mallSnapshotsRemoved += 1;
+      }
+    }
+
+    res.json({
+      ok: true,
+      erasedAt: new Date().toISOString(),
+      erased: {
+        telegramUnlinked: telegramPurge.unlinked,
+        telegramSnapshotCleared: telegramPurge.snapshotCleared,
+        bridgeKeysRemoved: ownedKeyHashes.length,
+        mallSnapshotsRemoved,
+      },
+    });
+  });
+
   app.use('/api', createByokRouter({
     resolvePlatformAiPrivilege: resolveCallerPlatformAiPrivilege,
     isPlatformConfigured: () => Boolean(getPlatformGeminiKey()),
     checkDistributedRateLimit,
-    env: process.env,
   }));
   app.use('/api', createRiskSuperviseRouter({ resolveDeskAiAccess, checkDistributedRateLimit }));
   app.use('/api', createComexBridgeRouter({ fetchLiveSpotQuote }));

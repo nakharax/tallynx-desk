@@ -37,6 +37,7 @@ interface DatabaseSyncCenterProps {
   brandingContent?: React.ReactNode;
   onUpdateMt5TimeOffset?: (offset: Mt5TimeOffsetSetting) => void;
   onResetFactory: () => void;
+  onEraseAccountAndData?: () => Promise<{ ok: boolean; requiresRecentLogin?: boolean; message: string }>;
 }
 
 const SNAPSHOT_REASON_LABELS = new Map([
@@ -111,12 +112,16 @@ export const DatabaseSyncCenter: React.FC<DatabaseSyncCenterProps> = ({
   brandingContent,
   onUpdateMt5TimeOffset,
   onResetFactory,
+  onEraseAccountAndData,
 }) => {
   const t = (english: string, thai: string) => deskText(lang, english, thai);
   const locale = lang === 'th' ? 'th-TH' : 'en-GB';
   const [apiUrl, setApiUrl] = useState(state.apiEndpointUrl || '');
   const [apiKey, setApiKey] = useState(state.apiSecretKey || '');
   const [confirmFactoryReset, setConfirmFactoryReset] = useState(false);
+  const [confirmEraseAccount, setConfirmEraseAccount] = useState(false);
+  const [erasingAccount, setErasingAccount] = useState(false);
+  const [eraseFeedback, setEraseFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     setApiUrl(state.apiEndpointUrl || '');
@@ -666,6 +671,109 @@ export const DatabaseSyncCenter: React.FC<DatabaseSyncCenterProps> = ({
             )}
           </div>
         </div>
+
+        {/* Self-Service PDPA / GDPR Account & Cloud Data Erasure */}
+        {onEraseAccountAndData && (
+          <div
+            style={{
+              background: 'var(--rose-soft)',
+              border: '1px solid var(--rose-border)',
+              borderRadius: 'var(--radius-sm)',
+              padding: '14px 16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+              <div style={{ flex: '1 1 320px', minWidth: 0 }}>
+                <strong style={{ fontSize: '12.5px', color: 'var(--rose)' }}>
+                  {t('Delete Account & Cloud Data (PDPA/GDPR)', 'ลบบัญชีและข้อมูลคลาวด์ทั้งหมด (PDPA/GDPR)')}
+                </strong>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '3px', lineHeight: 1.5 }}>
+                  {t(
+                    'Permanently purges your Telegram pairing/snapshots, Live Bridge ownership records, localStorage/IndexedDB workspace, and (when signed in) your Firebase Auth account. For admin-locked billing or license records, contact privacy@tallynx.com.',
+                    'ลบข้อมูลการจับคู่/สแนปช็อต Telegram, สิทธิ์ Live Bridge, ข้อมูลใน localStorage/IndexedDB และบัญชี Firebase Auth ของคุณอย่างถาวร สำหรับประวัติใบอนุญาตหรือการชำระเงินที่ล็อกโดยผู้ดูแลระบบ โปรดติดต่อ privacy@tallynx.com'
+                  )}
+                </div>
+              </div>
+
+              {!confirmEraseAccount ? (
+                <button
+                  type="button"
+                  className="btn xs rose"
+                  disabled={erasingAccount}
+                  onClick={() => {
+                    setEraseFeedback(null);
+                    setConfirmEraseAccount(true);
+                  }}
+                >
+                  {t('Delete Account & Cloud Data (PDPA/GDPR)', 'ลบบัญชีและข้อมูลทั้งหมด (PDPA/GDPR)')}
+                </button>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-end' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--rose)' }}>
+                    {t('This action cannot be undone. Export a JSON backup first if needed.', 'การดำเนินการนี้ไม่สามารถย้อนกลับได้ กรุณาดาวน์โหลดไฟล์สำรอง JSON ก่อนหากต้องการเก็บไว้')}
+                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <button
+                      type="button"
+                      className="btn xs rose"
+                      disabled={erasingAccount}
+                      onClick={async () => {
+                        setErasingAccount(true);
+                        setEraseFeedback(null);
+                        try {
+                          const result = await onEraseAccountAndData();
+                          setEraseFeedback({ ok: result.ok, text: result.message });
+                          if (result.ok) {
+                            setConfirmEraseAccount(false);
+                          }
+                        } catch {
+                          setEraseFeedback({
+                            ok: false,
+                            text: t(
+                              'Could not complete erasure right now. Please email privacy@tallynx.com for manual deletion.',
+                              'ไม่สามารถลบข้อมูลได้ในขณะนี้ กรุณาติดต่อ privacy@tallynx.com เพื่อขอให้เจ้าหน้าที่ลบข้อมูลให้'
+                            ),
+                          });
+                        } finally {
+                          setErasingAccount(false);
+                        }
+                      }}
+                    >
+                      {erasingAccount
+                        ? t('Erasing…', 'กำลังลบข้อมูล…')
+                        : t('Confirm Permanent Erasure', 'ยืนยันการลบข้อมูลถาวร')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn xs"
+                      disabled={erasingAccount}
+                      onClick={() => setConfirmEraseAccount(false)}
+                    >
+                      {t('Cancel', 'ยกเลิก')}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {eraseFeedback && (
+              <div
+                role="status"
+                style={{
+                  fontSize: '11.5px',
+                  lineHeight: 1.5,
+                  color: eraseFeedback.ok ? 'var(--emerald)' : 'var(--rose)',
+                  fontWeight: 500,
+                }}
+              >
+                {eraseFeedback.text}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

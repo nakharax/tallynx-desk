@@ -190,7 +190,7 @@ export function getGodtierCommandKeyboard(options: {
   ]);
   rows.push([
     { text: lang === 'th' ? '🛡️ พื้นที่ DD' : '🛡️ DD Headroom', callback_data: 'btn:dd' },
-    { text: lang === 'th' ? '⚡ คำนวณความเสี่ยง' : '⚡ Max Safe Lot', callback_data: 'btn:calc_lot:XAUUSD' },
+    { text: lang === 'th' ? '⚡ คำนวณความเสี่ยง' : '⚡ Position Risk Math', callback_data: 'btn:calc_lot:XAUUSD' },
   ]);
   rows.push([
     { text: lang === 'th' ? '📰 ข่าวแดง Blackout' : '📰 News Blackout', callback_data: 'btn:news' },

@@ -109,6 +109,7 @@ import {
   getOfflineQueueItems,
   getRecentSnapshots,
   getStorageScopeId,
+  IDB_NAME,
   loadLocalState,
   loadWorkspaceFromIndexedDB,
   saveLocalState,
@@ -119,6 +120,7 @@ import {
   auth,
   consumeGoogleRedirectResult,
   db,
+  deleteFirebaseUserAccount,
   fetchOrInitEntitlement,
   formatFirebaseAuthError,
   handleFirestoreError,
@@ -139,6 +141,9 @@ import { WorkspaceSidebar, type WorkspacePillar } from './components/WorkspaceSi
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NewsBlackoutRadar } from './components/NewsBlackoutRadar';
 import { WorkspaceBrandingForm } from './components/WorkspaceBrandingForm';
+import { ConsentBanner } from './components/ConsentBanner';
+import { LegalCenterModal, type LegalTabId } from './components/LegalCenterModal';
+import { resetConsentPreferences } from './utils/consentStorage';
 import type { Mt5ReadOnlySyncRequest } from './components/TradeJournalSection';
 import type { MallEntry } from './components/CommunityMallSection';
 import type { SettingsTab } from './components/SettingsPageSection';
@@ -463,6 +468,7 @@ export default function App() {
   );
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTabId | null>(null);
 
   useEffect(() => {
     const onGlobalKey = (event: KeyboardEvent) => {
@@ -2953,7 +2959,15 @@ export default function App() {
 
   const today = getBangkokIsoDate();
   const isMallPage = activeNavSection === 'sec-mall';
-  const mallHandle = currentUser?.email ? '@' + currentUser.email.split('@')[0].normalize('NFKC').toLowerCase().slice(0, 39) : ssoMallHandle ?? guestMallHandle;
+  const mallHandle = currentUser
+    ? '@' +
+      ((currentUser.displayName?.trim() || `trader_${currentUser.uid.slice(0, 6)}`)
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 39) || `trader_${currentUser.uid.slice(0, 6)}`)
+    : ssoMallHandle ?? guestMallHandle;
   const mallCalculator = useMemo(() => isMallPage ? getActiveCalculator(state) : undefined, [isMallPage, state]);
   const mallBlueprint = useMemo<MallSetupBlueprint | undefined>(() => {
     if (!mallCalculator) return undefined;
@@ -3776,6 +3790,89 @@ export default function App() {
         );
         addToast('Default accounts restored. Your previous workspace is available in Snapshots.', 'รีเซ็ตพอร์ตเป็นค่าเริ่มต้นแล้ว กู้คืนข้อมูลเดิมได้จากจุดบันทึก');
       }}
+      onEraseAccountAndData={async () => {
+        const user = auth.currentUser;
+        if (user) {
+          try {
+            const token = await user.getIdToken();
+            await fetch('/api/account/erase', {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${token}` },
+              cache: 'no-store',
+              redirect: 'error',
+              signal: AbortSignal.timeout(12_000),
+            });
+          } catch {
+            // Continue clearing local data and Firebase auth even if network is degraded.
+          }
+        }
+
+        try {
+          window.localStorage.clear();
+          window.sessionStorage.clear();
+        } catch {
+          // Ignore storage errors in restricted modes.
+        }
+        try {
+          await new Promise<void>((resolve) => {
+            if (typeof window === 'undefined' || !window.indexedDB) {
+              resolve();
+              return;
+            }
+            const req = window.indexedDB.deleteDatabase(IDB_NAME);
+            req.onsuccess = () => resolve();
+            req.onerror = () => resolve();
+            req.onblocked = () => resolve();
+          });
+        } catch {
+          // Ignore IndexedDB deletion errors.
+        }
+
+        if (user) {
+          try {
+            await deleteFirebaseUserAccount(user);
+            setEntitlement(null);
+            setIsClaimAdmin(false);
+          } catch (err) {
+            const code =
+              typeof err === 'object' && err !== null && 'code' in err
+                ? String((err as { code?: unknown }).code || '')
+                : '';
+            if (code === 'auth/requires-recent-login') {
+              const msg = t(
+                'Server telemetry and local browser data were cleared, but Firebase requires a recent sign-in to delete your Auth account. Sign out, sign back in with Google, and retry — or email privacy@tallynx.com.',
+                'ล้างข้อมูลบนเซิร์ฟเวอร์และในเบราว์เซอร์แล้ว แต่ Firebase ต้องการการเข้าสู่ระบบล่าสุดเพื่อลบบัญชี Auth กรุณาออกจากระบบ เข้าสู่ระบบ Google ใหม่แล้วกดลบอีกครั้ง หรือติดต่อ privacy@tallynx.com'
+              );
+              addToast(msg, undefined, deskLang);
+              return { ok: false, requiresRecentLogin: true, message: msg };
+            }
+            const fallbackMsg = t(
+              'Local and server cache data were cleared, but Firebase account deletion could not complete. Please contact privacy@tallynx.com for full erasure (including admin-locked billing records).',
+              'ล้างข้อมูลในเครื่องและแคชเซิร์ฟเวอร์แล้ว แต่ไม่สามารถลบบัญชี Firebase ได้ในขณะนี้ กรุณาติดต่อ privacy@tallynx.com เพื่อดำเนินการลบครบถ้วน (รวมถึงข้อมูลใบอนุญาต/การชำระเงิน)'
+            );
+            addToast(fallbackMsg, undefined, deskLang);
+            return { ok: false, message: fallbackMsg };
+          }
+        }
+
+        setSnapshots([]);
+        setShowAccountsDrawer(false);
+        commitWorkspaceChange(
+          (prev) =>
+            createCleanWorkspaceState({
+              theme: prev.theme,
+              thbRate: prev.thbRate,
+              showDbManager: false,
+            }),
+          { snapshotReason: 'PDPA/GDPR Account Erasure' }
+        );
+        const doneMsg = t(
+          'Account, cloud workspace, Telegram pairing/snapshots, and local browser data erased. For admin-locked billing records, email privacy@tallynx.com.',
+          'ลบบัญชี ข้อมูลคลาวด์ การผูก/สแนปช็อต Telegram และข้อมูลในเบราว์เซอร์เรียบร้อยแล้ว หากต้องการลบประวัติใบอนุญาตที่ผู้ดูแลระบบล็อกไว้ โปรดติดต่อ privacy@tallynx.com'
+        );
+        addToast(doneMsg, undefined, deskLang);
+        return { ok: true, message: doneMsg };
+      }}
     />
   );
 
@@ -4440,6 +4537,7 @@ export default function App() {
                     }}
                     onEntitlementUpdated={(next) => setEntitlement(next)}
                     onNotify={(msg) => addToast(msg, undefined, deskLang)}
+                    onOpenLegal={(tab) => setLegalModalTab(tab)}
                   />
               </DeskDialog>
             )}
@@ -5232,6 +5330,63 @@ export default function App() {
               />
             </React.Suspense>
           )}
+          <footer
+            aria-label={t('Legal and privacy links', 'ลิงก์กฎหมายและความเป็นส่วนตัว')}
+            style={{
+              marginTop: '24px',
+              padding: '12px 4px 20px',
+              borderTop: '1px solid var(--border-color)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px 16px',
+              fontSize: '11.5px',
+              color: 'var(--text-muted)',
+            }}
+          >
+            <span>
+              {t(
+                'TallyNX Desk · Non-Custodial Risk & Analytics Software · Not Financial Advice',
+                'TallyNX Desk · ซอฟต์แวร์วิเคราะห์ความเสี่ยงแบบ Non-Custodial · ไม่ใช่คำแนะนำการลงทุน'
+              )}
+            </span>
+            <nav style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('terms')}
+                style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 'inherit', textDecoration: 'underline' }}
+              >
+                {t('Terms', 'ข้อกำหนด')}
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('privacy')}
+                style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 'inherit', textDecoration: 'underline' }}
+              >
+                {t('Privacy', 'ความเป็นส่วนตัว')}
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('risk')}
+                style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 'inherit', textDecoration: 'underline' }}
+              >
+                {t('Risk & Trademarks', 'ความเสี่ยงและเครื่องหมายการค้า')}
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => {
+                  resetConsentPreferences();
+                }}
+                style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 'inherit', textDecoration: 'underline' }}
+              >
+                {t('Cookie Settings', 'ตั้งค่าคุกกี้')}
+              </button>
+            </nav>
+          </footer>
           </main>
           {showRightDock && (
             <React.Suspense fallback={null}>
@@ -5341,6 +5496,18 @@ export default function App() {
           lang={deskLang}
           activePillar={activePillar}
           onNavigate={handleNavigatePillar}
+        />
+
+        <ConsentBanner
+          lang={deskLang}
+          onOpenPrivacy={() => setLegalModalTab('privacy')}
+        />
+
+        <LegalCenterModal
+          open={legalModalTab !== null}
+          initialTab={legalModalTab ?? 'privacy'}
+          lang={deskLang}
+          onClose={() => setLegalModalTab(null)}
         />
       </div>
     </div>

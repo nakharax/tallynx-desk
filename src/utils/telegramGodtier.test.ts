@@ -125,6 +125,7 @@ test('builds multi-account switcher inline keyboard without trade execution butt
   assert.ok(flat.some((b) => b.callback_data === 'btn:switch:port-1' && b.text.includes('▸')));
   assert.ok(flat.some((b) => b.callback_data === 'btn:switch:port-2'));
   assert.ok(flat.some((b) => b.url?.includes('cooldown_minutes=15')));
+  assert.ok(flat.some((b) => b.text === '⚡ Position Risk Math'));
   assert.ok(!flat.some((b) => b.callback_data?.includes('halt')));
 });
 

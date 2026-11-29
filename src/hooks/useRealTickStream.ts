@@ -282,7 +282,7 @@ export function useRealTickStream({
       };
     }
 
-    // Priority 4: Official Swissquote Institutional BBO polling via /api/market/real-tick (or 422 AWAITING_FEED)
+    // Priority 4: Public Reference BBO (Swissquote) polling via /api/market/real-tick (or 422 AWAITING_FEED)
     startPolling();
 
     return () => {

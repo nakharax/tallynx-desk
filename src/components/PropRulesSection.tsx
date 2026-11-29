@@ -783,6 +783,19 @@ export const PropRulesSection: React.FC<PropRulesSectionProps> = React.memo(({
       >
         {t("Prop firm rules can change by account model and over time. Use this summary for risk management and consult the firm’s current official terms before trading or requesting a payout. Not financial advice.", "หมายเหตุสำคัญ: กฎของแต่ละ Prop Firm อาจปรับเปลี่ยนได้ตามรุ่นบัญชีและช่วงเวลา ระบบสรุปเพื่อช่วยควบคุมความเสี่ยงเท่านั้น โปรดตรวจสอบเงื่อนไขล่าสุดจากเว็บไซต์ทางการของกองทุนก่อนเทรดหรือขอ Payout ทุกครั้ง (Not Financial Advice)")}
       </div>
+      <footer
+        style={{
+          fontSize: '11px',
+          lineHeight: 1.45,
+          color: 'var(--text-muted)',
+          padding: '2px 4px',
+        }}
+      >
+        {t(
+          'Trademarks & Non-Affiliation: TallyNX is an independent software platform and is not affiliated with, endorsed by, or sponsored by FTMO, FundedNext, The5%ers, FundingPips, Topstep, Apex, MetaQuotes/MT5, or any other prop firm listed above. All trademarks belong to their respective owners.',
+          'เครื่องหมายการค้าและการไม่เกี่ยวข้อง: TallyNX เป็นแพลตฟอร์มซอฟต์แวร์อิสระ ไม่ได้มีความเกี่ยวข้อง ได้รับการรับรอง หรือเป็นพันธมิตรกับ FTMO, FundedNext, The5%ers, FundingPips, Topstep, Apex, MetaQuotes/MT5 หรือกองทุนใด ๆ ข้างต้น เครื่องหมายการค้าทั้งหมดเป็นทรัพย์สินของเจ้าของสิทธิ์แต่ละราย'
+        )}
+      </footer>
     </section>
   );
 });

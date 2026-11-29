@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, Globe } from 'lucide-react';
 import { deskText, type DeskLanguage } from '../utils/deskI18n';
+import { useConsentPreferences } from '../utils/consentStorage';
 import {
   formatTrafficCount,
   getBangkokDayKey,
@@ -18,11 +19,16 @@ interface SiteTrafficStripProps {
 const HEARTBEAT_MS = 90_000;
 
 export const SiteTrafficStrip: React.FC<SiteTrafficStripProps> = React.memo(({ lang }) => {
+  const consent = useConsentPreferences();
   const [snapshot, setSnapshot] = useState<SiteTrafficSnapshot | null>(null);
   const [scope, setScope] = useState<'desk' | 'all'>('all');
   const t = (en: string, th: string) => deskText(lang, en, th);
 
   useEffect(() => {
+    if (!consent.analytics) {
+      setSnapshot(null);
+      return;
+    }
     let cancelled = false;
     const sessionId = getOrCreateTrafficSessionId();
 
@@ -55,7 +61,21 @@ export const SiteTrafficStrip: React.FC<SiteTrafficStripProps> = React.memo(({ l
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [consent.analytics]);
+
+  if (!consent.analytics) {
+    return (
+      <aside className="site-traffic-strip" aria-label={t('Website visitor statistics', 'สถิติการเข้าชมเว็บไซต์')}>
+        <div className="site-traffic-heading">
+          <Eye size={14} aria-hidden="true" />
+          <span>{t('Traffic', 'สถิติเข้าชม')}</span>
+        </div>
+        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+          {t('Telemetry paused (Essential Only)', 'หยุดเก็บสถิติ (Essential Only)')}
+        </div>
+      </aside>
+    );
+  }
 
   const online = snapshot
     ? scope === 'all'

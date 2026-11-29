@@ -82,7 +82,7 @@ const SIZING_EN: Record<string, string> = {
 const SIZING_TH: Record<string, string> = {
   '$3,000 Mini / $6,000 Recovery': '$3,000 พอร์ตเล็ก / $6,000 พอร์ตฟื้นตัว',
   '$6,000 Funded 90% (พอร์ตจริง)': '$6,000 พอร์ตจริง (ส่วนแบ่ง 90%)',
-  '$6,000 Evaluation (#14370024 / #14359161)': '$6,000 พอร์ตสอบ (#14370024 / #14359161)',
+  '$6,000 Evaluation (#DEMO-001 / #DEMO-002)': '$6,000 พอร์ตสอบ (#DEMO-001 / #DEMO-002)',
   '$10,000 Standard (GHR v3.2)': '$10,000 มาตรฐาน (GHR v3.2)',
   '$25,000 – $50,000 Scaling Standard': '$25,000 – $50,000 มาตรฐานเพิ่มทุน',
   '$1k Cent / $4k Std': '$1k บัญชีเซนต์ / $4k มาตรฐาน',
@@ -1164,6 +1164,19 @@ export const DeskReferenceCardsSection: React.FC<DeskReferenceCardsSectionProps>
                 </table>
               </div>
             </div>
+            <p
+              style={{
+                margin: 0,
+                fontSize: '11px',
+                lineHeight: 1.45,
+                color: 'var(--text-muted)',
+              }}
+            >
+              {text(
+                'Safe Harbor Notice: Position sizing rows and 5-state payoff figures are mathematical reference scenarios only — not investment advice, trade signals, or a guarantee of prop evaluation results. Verify exact contract specifications with your broker.',
+                'หมายเหตุ Safe Harbor: ตารางขนาดสัญญาและผลลัพธ์ 5 สถานะเป็นตัวอย่างคำนวณเชิงคณิตศาสตร์เพื่อการศึกษาและการบริหารความเสี่ยงเท่านั้น ไม่ใช่คำแนะนำการลงทุน สัญญาณซื้อขาย หรือการรับรองผลสอบกองทุน โปรดตรวจสอบสเปกสัญญาจริงกับโบรกเกอร์ของคุณ'
+              )}
+            </p>
           </div>
         )}
 
