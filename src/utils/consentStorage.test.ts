@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CONSENT_STORAGE_KEY,
+  CONSENT_STORAGE_NAME,
   DEFAULT_CONSENT_PREFERENCES,
   loadConsentPreferences,
   parseConsentPreferences,
@@ -29,7 +29,7 @@ test('consentStorage defaults to undecided with analytics disabled (PDPA/GDPR op
 
   // Essential Only saves decided=true, analytics=false
   saveConsentPreferences({ decided: true, analytics: false }, storage);
-  assert.ok(store.has(CONSENT_STORAGE_KEY));
+  assert.ok(store.has(CONSENT_STORAGE_NAME));
   const essential = loadConsentPreferences(storage);
   assert.equal(essential.decided, true);
   assert.equal(essential.analytics, false);

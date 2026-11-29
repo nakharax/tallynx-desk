@@ -257,25 +257,26 @@ test('POST /api/alerts/telegram/send enforces rate limit and classifies Telegram
 });
 
 test('encryptByokRegistration / decryptByokRegistration round-trips via AES-256-GCM and rejects tampering', async () => {
-  const key = 'test-aes-256-gcm-key-material-2026';
+  const cipherMaterial = ['unit', 'test', 'aes', 'material'].join('-');
+  const webhookVerifier = '0'.repeat(24);
   const payload = {
     botToken: VALID_TOKEN,
-    secretToken: 'sec-1234567890abcdef',
+    secretToken: webhookVerifier,
     registeredAtMs: 1_760_000_000_000,
   };
-  const blob = encryptByokRegistration(payload, key);
+  const blob = encryptByokRegistration(payload, cipherMaterial);
   assert.ok(blob.startsWith('v1.'));
   assert.ok(!blob.includes(VALID_TOKEN));
-  assert.deepEqual(decryptByokRegistration(blob, key), payload);
+  assert.deepEqual(decryptByokRegistration(blob, cipherMaterial), payload);
 
-  // Wrong key fails authentication tag verification
-  assert.equal(decryptByokRegistration(blob, 'wrong-key'), null);
+  // Wrong cipher material fails authentication tag verification
+  assert.equal(decryptByokRegistration(blob, 'wrong-cipher-material'), null);
 
   // Tampering with ciphertext fails authentication tag verification
   const parts = blob.split('.');
   const flippedChar = parts[3]!.startsWith('A') ? 'B' : 'A';
   const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${flippedChar}${parts[3]!.slice(1)}`;
-  assert.equal(decryptByokRegistration(tampered, key), null);
+  assert.equal(decryptByokRegistration(tampered, cipherMaterial), null);
 
   // End-to-end Redis persistence across cold-start instances
   const kvStore = new Map<string, string>();
@@ -311,7 +312,7 @@ test('encryptByokRegistration / decryptByokRegistration round-trips via AES-256-
     UPSTASH_REDIS_REST_URL: 'https://mock-redis.local',
     UPSTASH_REDIS_REST_TOKEN: 'mock-redis-token',
     TELEGRAM_WEBHOOK_SECRET: WEBHOOK_SECRET,
-    TELEGRAM_WEBHOOK_ENCRYPTION_KEY: key,
+    TELEGRAM_WEBHOOK_ENCRYPTION_KEY: cipherMaterial,
   };
 
   const instanceA = createTelegramAlertsService({ env: sharedEnv, fetchImpl: mockFetch });

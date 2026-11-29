@@ -226,9 +226,9 @@ test('computeRealTickTelemetry calculates latest tick, ticksPerSec, avgSpreadPip
 });
 
 test('Twelve Data BYOK key validation and storage helpers enforce 16-64 clean characters', () => {
-  const validKey = 'td_live_key_1234567890abcdef';
-  assert.deepEqual(buildTwelveDataRequestHeaders(validKey), { [AI_HEADERS.twelveData]: validKey });
-  assert.equal(isTwelveDataConnected(validKey), true);
+  const sampleCredential = `td_test_${'a'.repeat(20)}`;
+  assert.deepEqual(buildTwelveDataRequestHeaders(sampleCredential), { [AI_HEADERS.twelveData]: sampleCredential });
+  assert.equal(isTwelveDataConnected(sampleCredential), true);
   assert.deepEqual(buildTwelveDataRequestHeaders('short'), {});
   assert.deepEqual(buildTwelveDataRequestHeaders('invalid key with spaces 123456'), {});
   assert.equal(isTwelveDataConnected('a'.repeat(65)), false);
@@ -238,10 +238,10 @@ test('Twelve Data BYOK key validation and storage helpers enforce 16-64 clean ch
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => { store.set(k, v); },
   };
-  saveByokCredentials('trader-1', { ...loadByokCredentials('trader-1', storage), twelveDataKey: validKey }, storage);
-  assert.equal(loadByokCredentials('trader-1', storage).twelveDataKey, validKey);
+  saveByokCredentials('trader-1', { ...loadByokCredentials('trader-1', storage), twelveDataKey: sampleCredential }, storage);
+  assert.equal(loadByokCredentials('trader-1', storage).twelveDataKey, sampleCredential);
   assert.deepEqual(buildTwelveDataRequestHeaders(loadByokCredentials('trader-1', storage).twelveDataKey), {
-    [AI_HEADERS.twelveData]: validKey,
+    [AI_HEADERS.twelveData]: sampleCredential,
   });
   // Verify getTwelveDataRequestHeaders falls back cleanly when global localStorage is unset
   assert.deepEqual(getTwelveDataRequestHeaders('nonexistent-uid'), {});

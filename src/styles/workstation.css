@@ -6001,5 +6001,32 @@ html[data-theme="obsidian"] .fx-modal-overlay::backdrop { background: rgb(0 0 0 
   font-weight: 600;
 }
 
-
-
+/* ========================================================================= */
+/* PDPA / GDPR PRIVACY & TELEMETRY CONSENT BANNER                            */
+/* ========================================================================= */
+.consent-banner {
+  position: fixed;
+  left: 82px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 65;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 12px 16px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--bg-surface-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.consent-banner-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 320px;
+  min-width: 0;
+}

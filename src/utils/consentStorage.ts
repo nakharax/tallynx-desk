@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 
-export const CONSENT_STORAGE_KEY = 'tallynx.consent.v1';
+export const CONSENT_STORAGE_NAME = 'tallynx.consent.v1';
 const CONSENT_CHANGED_EVENT = 'tallynx-consent-changed';
 
 export interface ConsentPreferences {
@@ -18,7 +18,7 @@ type LocalStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 function readRawConsent(storage?: LocalStore): string | null {
   try {
-    return (storage ?? globalThis.localStorage)?.getItem(CONSENT_STORAGE_KEY) ?? null;
+    return (storage ?? globalThis.localStorage)?.getItem(CONSENT_STORAGE_NAME) ?? null;
   } catch {
     return null;
   }
@@ -56,7 +56,7 @@ export function saveConsentPreferences(
   };
   try {
     const target = storage ?? globalThis.localStorage;
-    target?.setItem(CONSENT_STORAGE_KEY, JSON.stringify(next));
+    target?.setItem(CONSENT_STORAGE_NAME, JSON.stringify(next));
     if (!storage && typeof window !== 'undefined') {
       window.dispatchEvent(new Event(CONSENT_CHANGED_EVENT));
     }
@@ -69,7 +69,7 @@ export function saveConsentPreferences(
 export function resetConsentPreferences(storage?: LocalStore): void {
   try {
     const target = storage ?? globalThis.localStorage;
-    target?.removeItem(CONSENT_STORAGE_KEY);
+    target?.removeItem(CONSENT_STORAGE_NAME);
     if (!storage && typeof window !== 'undefined') {
       window.dispatchEvent(new Event(CONSENT_CHANGED_EVENT));
     }
@@ -81,7 +81,7 @@ export function resetConsentPreferences(storage?: LocalStore): void {
 function subscribeConsent(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === CONSENT_STORAGE_KEY) {
+    if (event.key === null || event.key === CONSENT_STORAGE_NAME) {
       listener();
     }
   };

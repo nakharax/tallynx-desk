@@ -18,27 +18,9 @@ export const ConsentBanner: React.FC<ConsentBannerProps> = ({ lang, onOpenPrivac
     <aside
       role="region"
       aria-label={t('Privacy and analytics consent', 'การตั้งค่าความเป็นส่วนตัวและคุกกี้')}
-      style={{
-        position: 'fixed',
-        left: '16px',
-        right: '16px',
-        bottom: '16px',
-        zIndex: 1100,
-        maxWidth: '760px',
-        margin: '0 auto',
-        padding: '12px 16px',
-        borderRadius: 'var(--radius-md, 12px)',
-        background: 'var(--bg-surface-solid)',
-        border: '1px solid var(--border-strong)',
-        boxShadow: '0 12px 32px rgba(0, 0, 0, 0.24)',
-        display: 'flex',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '12px',
-      }}
+      className="consent-banner"
     >
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', flex: '1 1 320px', minWidth: 0 }}>
+      <div className="consent-banner-body">
         <ShieldCheck size={18} style={{ color: 'var(--emerald)', flexShrink: 0, marginTop: '2px' }} aria-hidden="true" />
         <div style={{ fontSize: '12px', lineHeight: 1.45, color: 'var(--text-secondary)' }}>
           <strong style={{ color: 'var(--text-primary)' }}>
