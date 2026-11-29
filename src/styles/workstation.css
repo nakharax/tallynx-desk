@@ -5974,5 +5974,32 @@ html[data-theme="obsidian"] .fx-modal-overlay::backdrop { background: rgb(0 0 0 
 @media (max-width: 600px) {
   .tg-log-item { grid-template-columns: auto minmax(0, 1fr); }
 }
+.tg-hud-preview {
+  padding: 10px 12px;
+  border-radius: var(--radius-card-inner);
+  border: 1px solid var(--border-color);
+  background: var(--bento-inset);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+.tg-commands-cheatsheet {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: var(--radius-card-inner);
+  border: 1px solid var(--border-color);
+  background: var(--bento-inset);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.tg-commands-cheatsheet code {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
 
 

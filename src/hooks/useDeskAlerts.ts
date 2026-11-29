@@ -6,7 +6,6 @@ import {
   buildTelegramRequestHeaders,
   evaluateDeskAlertCandidates,
   filterDueAlertCandidates,
-  formatTelegramAlertMessage,
   loadSentAlertHistory,
   saveSentAlertHistory,
   saveTelegramAlertConfig,
@@ -14,8 +13,19 @@ import {
   type AlertDeliveryRecord,
   type TelegramAlertConfig,
 } from '../utils/telegramAlerts';
+import {
+  formatDrawdownHeadroomMessage,
+  formatGodtierAlertHtml,
+  formatGodtierStatusMessage,
+  formatMacroNewsMessage,
+  formatMorningBriefingMessage,
+  formatQuickRiskMessage,
+  getGodtierCommandKeyboard,
+  type TelegramDeskSnapshot,
+} from '../utils/telegramGodtier';
 
 export type BrowserNotificationPermission = NotificationPermission | 'unsupported';
+export type GodtierCardKind = 'status' | 'briefing' | 'dd' | 'news' | 'quickrisk';
 
 export interface UseDeskAlertsInput {
   uid: string | null;
@@ -37,10 +47,12 @@ export interface UseDeskAlertsInput {
     lastSyncAt: number | null;
   };
   privacyMasked: boolean;
+  snapshot: TelegramDeskSnapshot;
 }
 
 export interface DeskAlertsController {
   config: TelegramAlertConfig;
+  snapshot: TelegramDeskSnapshot;
   browserPermission: BrowserNotificationPermission;
   deliveryLog: AlertDeliveryRecord[];
   updateConfig: (patch: Partial<TelegramAlertConfig>) => boolean;
@@ -48,6 +60,13 @@ export interface DeskAlertsController {
   requestBrowserPermission: () => Promise<BrowserNotificationPermission>;
   sendTestTelegram: (override?: { botToken: string; chatId: string }) => Promise<{ ok: boolean; error?: string }>;
   sendTestBrowser: () => { ok: boolean; error?: string };
+  sendGodtierCard: (
+    kind: GodtierCardKind,
+    override?: { botToken: string; chatId: string },
+  ) => Promise<{ ok: boolean; error?: string }>;
+  setupBotCommands: (override?: { botToken: string; chatId?: string }) => Promise<{ ok: boolean; error?: string; count?: number }>;
+  registerWebhook: (override?: { botToken: string }) => Promise<{ ok: boolean; error?: string; webhookUrl?: string; mode?: string }>;
+  syncSnapshotNow: (override?: { botToken: string; chatId: string }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function readBrowserPermission(): BrowserNotificationPermission {
@@ -56,6 +75,7 @@ function readBrowserPermission(): BrowserNotificationPermission {
 }
 
 const MAX_LOG_ENTRIES = 12;
+const SNAPSHOT_SYNC_MIN_INTERVAL_MS = 60_000;
 
 export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
   const config = useTelegramAlertConfig(input.uid);
@@ -63,6 +83,7 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
   const [deliveryLog, setDeliveryLog] = useState<AlertDeliveryRecord[]>([]);
   const [clockTick, setClockTick] = useState<number>(() => Date.now());
   const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const lastSnapshotSyncRef = useRef<number>(0);
 
   const appendLog = useCallback((entry: Omit<AlertDeliveryRecord, 'id'>) => {
     setDeliveryLog((prev) => [
@@ -164,6 +185,38 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
     }
   }, [appendLog, input.lang]);
 
+  const syncSnapshotNow = useCallback(
+    async (override?: { botToken: string; chatId: string }): Promise<{ ok: boolean; error?: string }> => {
+      const botToken = (override?.botToken ?? config.botToken ?? '').trim();
+      const chatId = (override?.chatId ?? config.chatId ?? '').trim();
+      if (!botToken || !chatId) {
+        return {
+          ok: false,
+          error: input.lang === 'th' ? 'กรุณากรอก Bot Token และ Chat ID ก่อนซิงก์' : 'Bot Token and Chat ID are required.',
+        };
+      }
+      try {
+        const resp = await fetch('/api/alerts/telegram/sync-snapshot', {
+          method: 'POST',
+          headers: buildTelegramRequestHeaders(botToken, chatId),
+          body: JSON.stringify(input.snapshot),
+          signal: AbortSignal.timeout(8_000),
+          redirect: 'error',
+          cache: 'no-store',
+        });
+        const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!resp.ok || !data.ok) {
+          return { ok: false, error: data.error || `HTTP ${resp.status}` };
+        }
+        lastSnapshotSyncRef.current = Date.now();
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+      }
+    },
+    [config.botToken, config.chatId, input.lang, input.snapshot],
+  );
+
   const sendTestTelegram = useCallback(
     async (override?: { botToken: string; chatId: string }): Promise<{ ok: boolean; error?: string }> => {
       const botToken = (override?.botToken ?? config.botToken ?? '').trim();
@@ -179,7 +232,9 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
       }
       const nowMs = Date.now();
       const title =
-        input.lang === 'th' ? 'ทดสอบการส่ง Telegram Bot' : 'Telegram Bot Verification Test';
+        input.lang === 'th' ? 'ทดสอบการส่ง God-Tier Telegram Bot' : 'God-Tier Telegram Bot Verification';
+      // Sync snapshot first so the test keyboard knows multi-account buttons.
+      await syncSnapshotNow({ botToken, chatId });
       try {
         const resp = await fetch('/api/alerts/telegram/test', {
           method: 'POST',
@@ -192,21 +247,8 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
         const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
         if (!resp.ok || !data.ok) {
           const error = data.error || `HTTP ${resp.status}`;
-          saveTelegramAlertConfig(input.uid, {
-            ...config,
-            botToken,
-            chatId,
-            lastDeliveryError: error,
-          });
-          appendLog({
-            timestampMs: nowMs,
-            channel: 'telegram',
-            category: 'TEST',
-            severity: 'warning',
-            title,
-            ok: false,
-            error,
-          });
+          saveTelegramAlertConfig(input.uid, { ...config, botToken, chatId, lastDeliveryError: error });
+          appendLog({ timestampMs: nowMs, channel: 'telegram', category: 'TEST', severity: 'warning', title, ok: false, error });
           return { ok: false, error };
         }
         saveTelegramAlertConfig(input.uid, {
@@ -218,36 +260,173 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
           lastDeliveryAt: nowMs,
           lastDeliveryError: undefined,
         });
-        appendLog({
-          timestampMs: nowMs,
-          channel: 'telegram',
-          category: 'TEST',
-          severity: 'info',
-          title,
-          ok: true,
-        });
+        appendLog({ timestampMs: nowMs, channel: 'telegram', category: 'TEST', severity: 'info', title, ok: true });
         return { ok: true };
       } catch (err) {
         const error = err instanceof Error ? err.message : 'Network error';
+        saveTelegramAlertConfig(input.uid, { ...config, botToken, chatId, lastDeliveryError: error });
+        appendLog({ timestampMs: nowMs, channel: 'telegram', category: 'TEST', severity: 'warning', title, ok: false, error });
+        return { ok: false, error };
+      }
+    },
+    [appendLog, config, input.lang, input.uid, syncSnapshotNow],
+  );
+
+  const sendGodtierCard = useCallback(
+    async (
+      kind: GodtierCardKind,
+      override?: { botToken: string; chatId: string },
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const botToken = (override?.botToken ?? config.botToken ?? '').trim();
+      const chatId = (override?.chatId ?? config.chatId ?? '').trim();
+      if (!botToken || !chatId) {
+        return {
+          ok: false,
+          error: input.lang === 'th' ? 'กรุณากรอก Bot Token และ Chat ID ก่อนส่งการ์ด' : 'Enter Bot Token and Chat ID first.',
+        };
+      }
+      const nowMs = Date.now();
+      const activeAcc =
+        input.snapshot.accounts.find((a) => a.portId === input.snapshot.activePortId) ?? input.snapshot.accounts[0];
+      let html: string;
+      let logTitle: string;
+      switch (kind) {
+        case 'status':
+          html = formatGodtierStatusMessage(input.snapshot, { lang: input.lang, nowMs });
+          logTitle = input.lang === 'th' ? 'ส่ง God-Tier Live HUD' : 'Sent God-Tier Live HUD';
+          break;
+        case 'briefing':
+          html = formatMorningBriefingMessage(input.snapshot, { lang: input.lang, nowMs });
+          logTitle = input.lang === 'th' ? 'ส่ง Morning Risk Briefing' : 'Sent Morning Risk Briefing';
+          break;
+        case 'dd':
+          html = formatDrawdownHeadroomMessage(input.snapshot, input.lang);
+          logTitle = input.lang === 'th' ? 'ส่งสรุป Drawdown Headroom' : 'Sent Drawdown Headroom';
+          break;
+        case 'news':
+          html = formatMacroNewsMessage({ firmId: input.firmId, lang: input.lang, nowMs });
+          logTitle = input.lang === 'th' ? 'ส่ง Macro News Radar' : 'Sent Macro News Radar';
+          break;
+        case 'quickrisk': {
+          const headroomPct = activeAcc
+            ? Math.max(0, Math.min(activeAcc.dailyDdLimitPct - activeAcc.dailyDdPct, activeAcc.overallDdLimitPct - activeAcc.overallDdPct))
+            : undefined;
+          html = formatQuickRiskMessage({
+            balanceUsd: activeAcc?.balanceUsd ?? 100_000,
+            slPoints: 200,
+            headroomPct,
+            lang: input.lang,
+          });
+          logTitle = input.lang === 'th' ? 'ส่ง QuickRisk Math' : 'Sent QuickRisk Math';
+          break;
+        }
+      }
+
+      const replyMarkup = getGodtierCommandKeyboard({
+        accounts: input.snapshot.accounts,
+        activePortId: input.snapshot.activePortId,
+        lang: input.lang,
+      });
+
+      try {
+        const resp = await fetch('/api/alerts/telegram/send', {
+          method: 'POST',
+          headers: buildTelegramRequestHeaders(botToken, chatId),
+          body: JSON.stringify({ text: html, parseMode: 'HTML', replyMarkup, lang: input.lang }),
+          signal: AbortSignal.timeout(10_000),
+          redirect: 'error',
+          cache: 'no-store',
+        });
+        const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!resp.ok || !data.ok) {
+          const error = data.error || `HTTP ${resp.status}`;
+          appendLog({ timestampMs: nowMs, channel: 'telegram', category: 'TEST', severity: 'warning', title: logTitle, ok: false, error });
+          return { ok: false, error };
+        }
         saveTelegramAlertConfig(input.uid, {
           ...config,
           botToken,
           chatId,
-          lastDeliveryError: error,
+          verifiedAt: config.verifiedAt ?? nowMs,
+          lastDeliveryAt: nowMs,
+          lastDeliveryError: undefined,
         });
-        appendLog({
-          timestampMs: nowMs,
-          channel: 'telegram',
-          category: 'TEST',
-          severity: 'warning',
-          title,
-          ok: false,
-          error,
-        });
+        appendLog({ timestampMs: nowMs, channel: 'telegram', category: 'TEST', severity: 'info', title: logTitle, ok: true });
+        return { ok: true };
+      } catch (err) {
+        const error = err instanceof Error ? err.message : 'Network error';
+        appendLog({ timestampMs: nowMs, channel: 'telegram', category: 'TEST', severity: 'warning', title: logTitle, ok: false, error });
         return { ok: false, error };
       }
     },
-    [appendLog, config, input.lang, input.uid],
+    [appendLog, config, input.firmId, input.lang, input.snapshot, input.uid],
+  );
+
+  const setupBotCommands = useCallback(
+    async (override?: { botToken: string; chatId?: string }): Promise<{ ok: boolean; error?: string; count?: number }> => {
+      const botToken = (override?.botToken ?? config.botToken ?? '').trim();
+      const chatId = (override?.chatId ?? config.chatId ?? '').trim();
+      if (!botToken) {
+        return { ok: false, error: input.lang === 'th' ? 'กรุณากรอก Bot Token ก่อน' : 'Bot Token is required.' };
+      }
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-TallyNX-Telegram-Token': botToken,
+          ...(chatId ? { 'X-TallyNX-Telegram-Chat-Id': chatId } : {}),
+        };
+        const resp = await fetch('/api/alerts/telegram/setup-commands', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({}),
+          signal: AbortSignal.timeout(10_000),
+          redirect: 'error',
+          cache: 'no-store',
+        });
+        const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; commandsRegistered?: number };
+        if (!resp.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${resp.status}` };
+        return { ok: true, count: data.commandsRegistered };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+      }
+    },
+    [config.botToken, config.chatId, input.lang],
+  );
+
+  const registerWebhook = useCallback(
+    async (override?: { botToken: string }): Promise<{ ok: boolean; error?: string; webhookUrl?: string; mode?: string }> => {
+      const botToken = (override?.botToken ?? config.botToken ?? '').trim();
+      if (!botToken) {
+        return { ok: false, error: input.lang === 'th' ? 'กรุณากรอก Bot Token ก่อน' : 'Bot Token is required.' };
+      }
+      const origin = typeof window !== 'undefined' && window.location.origin.startsWith('https://')
+        ? window.location.origin
+        : undefined;
+      try {
+        const resp = await fetch('/api/alerts/telegram/register-webhook', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-TallyNX-Telegram-Token': botToken,
+          },
+          body: JSON.stringify({ publicOrigin: origin }),
+          signal: AbortSignal.timeout(10_000),
+          redirect: 'error',
+          cache: 'no-store',
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          webhookUrl?: string;
+          mode?: string;
+        };
+        if (!resp.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${resp.status}` };
+        return { ok: true, webhookUrl: data.webhookUrl, mode: data.mode };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+      }
+    },
+    [config.botToken, input.lang],
   );
 
   // Tick every 30s while alerts are active so approaching news windows & stale feeds are detected promptly.
@@ -259,6 +438,13 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [config.enabled, config.browserEnabled]);
+
+  // Periodically sync non-custodial snapshot while verified Telegram alerts are active (max 1/min).
+  useEffect(() => {
+    if (!config.enabled || !config.verifiedAt || !config.botToken || !config.chatId) return;
+    if (Date.now() - lastSnapshotSyncRef.current < SNAPSHOT_SYNC_MIN_INTERVAL_MS) return;
+    void syncSnapshotNow();
+  }, [clockTick, config.botToken, config.chatId, config.enabled, config.verifiedAt, syncSnapshotNow]);
 
   useEffect(() => {
     const telegramReady = Boolean(config.enabled && config.botToken && config.chatId);
@@ -298,6 +484,12 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
     }
     saveSentAlertHistory(input.uid, nextHistory, nowMs);
 
+    const keyboard = getGodtierCommandKeyboard({
+      accounts: input.snapshot.accounts,
+      activePortId: input.snapshot.activePortId,
+      lang: input.lang,
+    });
+
     for (const candidate of due) {
       const title = input.lang === 'th' ? candidate.titleTh : candidate.titleEn;
       const body = input.lang === 'th' ? candidate.bodyTh : candidate.bodyEn;
@@ -305,14 +497,7 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
       if (browserReady) {
         try {
           new Notification(title, { body, tag: candidate.key });
-          appendLog({
-            timestampMs: nowMs,
-            channel: 'browser',
-            category: candidate.category,
-            severity: candidate.severity,
-            title,
-            ok: true,
-          });
+          appendLog({ timestampMs: nowMs, channel: 'browser', category: candidate.category, severity: candidate.severity, title, ok: true });
         } catch (err) {
           appendLog({
             timestampMs: nowMs,
@@ -327,13 +512,16 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
       }
 
       if (telegramReady && config.botToken && config.chatId) {
-        const text = formatTelegramAlertMessage(candidate, input.lang, new Date(nowMs).toISOString());
+        const html = formatGodtierAlertHtml(candidate, input.lang, {
+          dailyUsedPct: input.dailyDrawdownUsedPct,
+          timestampIso: new Date(nowMs).toISOString(),
+        });
         const botToken = config.botToken;
         const chatId = config.chatId;
         void fetch('/api/alerts/telegram/send', {
           method: 'POST',
           headers: buildTelegramRequestHeaders(botToken, chatId),
-          body: JSON.stringify({ text, lang: input.lang }),
+          body: JSON.stringify({ text: html, parseMode: 'HTML', replyMarkup: keyboard, lang: input.lang }),
           signal: AbortSignal.timeout(10_000),
           redirect: 'error',
           cache: 'no-store',
@@ -343,15 +531,7 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
             if (!resp.ok || !payload.ok) {
               const error = payload.error || `HTTP ${resp.status}`;
               saveTelegramAlertConfig(input.uid, { ...config, lastDeliveryError: error });
-              appendLog({
-                timestampMs: Date.now(),
-                channel: 'telegram',
-                category: candidate.category,
-                severity: candidate.severity,
-                title,
-                ok: false,
-                error,
-              });
+              appendLog({ timestampMs: Date.now(), channel: 'telegram', category: candidate.category, severity: candidate.severity, title, ok: false, error });
               return;
             }
             saveTelegramAlertConfig(input.uid, {
@@ -360,27 +540,12 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
               lastDeliveryAt: Date.now(),
               lastDeliveryError: undefined,
             });
-            appendLog({
-              timestampMs: Date.now(),
-              channel: 'telegram',
-              category: candidate.category,
-              severity: candidate.severity,
-              title,
-              ok: true,
-            });
+            appendLog({ timestampMs: Date.now(), channel: 'telegram', category: candidate.category, severity: candidate.severity, title, ok: true });
           })
           .catch((err) => {
             const error = err instanceof Error ? err.message : 'Network error';
             saveTelegramAlertConfig(input.uid, { ...config, lastDeliveryError: error });
-            appendLog({
-              timestampMs: Date.now(),
-              channel: 'telegram',
-              category: candidate.category,
-              severity: candidate.severity,
-              title,
-              ok: false,
-              error,
-            });
+            appendLog({ timestampMs: Date.now(), channel: 'telegram', category: candidate.category, severity: candidate.severity, title, ok: false, error });
           })
           .finally(() => {
             inFlightKeysRef.current.delete(candidate.key);
@@ -403,12 +568,14 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
     input.liveFeed,
     input.portId,
     input.privacyMasked,
+    input.snapshot,
     input.todayIso,
     input.uid,
   ]);
 
   return {
     config,
+    snapshot: input.snapshot,
     browserPermission,
     deliveryLog,
     updateConfig,
@@ -416,5 +583,9 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
     requestBrowserPermission,
     sendTestTelegram,
     sendTestBrowser,
+    sendGodtierCard,
+    setupBotCommands,
+    registerWebhook,
+    syncSnapshotNow,
   };
 }

@@ -3362,6 +3362,96 @@ export default function App() {
     ],
   );
 
+  const telegramDeskSnapshot = useMemo(() => {
+    const accounts = Object.values(state.accounts).slice(0, 8).map((port) => {
+      const isActive = port.id === state.activePort;
+      const portTrades = state.journal.filter((tr) => tr.port === port.id);
+      const realizedAll = portTrades.reduce((sum, tr) => sum + (Number(tr.pnlUsd) || 0), 0);
+      const realizedToday = portTrades
+        .filter((tr) => tr.date === today)
+        .reduce((sum, tr) => sum + (Number(tr.pnlUsd) || 0), 0);
+      const initial = Math.max(100, Number(port.initial || 10000));
+      const balanceUsd = isActive && liveMonitorState.balance !== null
+        ? liveMonitorState.balance
+        : +(initial + realizedAll).toFixed(2);
+      const floatUsd = isActive ? (liveMonitorState.floatingPnl ?? floatingPnlUsd) : 0;
+      const equityUsd = isActive && liveMonitorState.equity !== null
+        ? liveMonitorState.equity
+        : +(balanceUsd + floatUsd).toFixed(2);
+      const dailyLossLimitUsd = isActive && liveMonitorState.provider !== 'NONE'
+        ? liveMonitorState.dailyLossLimitUsd
+        : +(initial * 0.05).toFixed(2);
+      const netToday = realizedToday + floatUsd;
+      const dailyLossUsedUsd = isActive && liveMonitorState.dailyLossUsedUsd !== null
+        ? liveMonitorState.dailyLossUsedUsd
+        : +(netToday < 0 ? Math.abs(netToday) : 0).toFixed(2);
+      const dailyDdPct = +((dailyLossUsedUsd / initial) * 100).toFixed(2);
+      const overallLossUsd = Math.max(0, initial - equityUsd);
+      const overallDdPct = +((overallLossUsd / initial) * 100).toFixed(2);
+      const provider: 'NONE' | 'LIVE_BRIDGE' | 'FUNDEDNEXT_MCP' =
+        port.syncProvider === 'FUNDEDNEXT_MCP'
+          ? 'FUNDEDNEXT_MCP'
+          : port.syncProvider === 'LIVE_BRIDGE'
+            ? 'LIVE_BRIDGE'
+            : 'NONE';
+      const syncMeta = liveSyncMetaByPort[port.id];
+      const bridgeSyncedAt = liveBridgeByPort[port.id]?.data?.syncedAt;
+      const rawSyncIso = isActive
+        ? liveMonitorState.lastSyncAt
+        : syncMeta?.lastSyncAt ?? bridgeSyncedAt ?? port.lastMt5SyncAt ?? null;
+      const syncMs = rawSyncIso ? Date.parse(rawSyncIso) : NaN;
+      const sparklineValues =
+        isActive && activeTelemetrySeries.length >= 2
+          ? activeTelemetrySeries.slice(-12).map((pt) => pt.equity)
+          : undefined;
+
+      return {
+        portId: port.id,
+        accountName: port.name || port.id,
+        accountNumber: port.login || undefined,
+        brokerName: port.brokerName,
+        firmId: isActive ? activeFirmId : findMatchingPropFirm(port.name, port.brokerName, port.brokerServer)?.id,
+        balanceUsd,
+        equityUsd,
+        floatingPnlUsd: floatUsd,
+        dailyDdPct,
+        dailyDdLimitPct: +((dailyLossLimitUsd / initial) * 100).toFixed(2),
+        overallDdPct,
+        overallDdLimitPct: 10,
+        dailyLossUsedUsd,
+        dailyLossLimitUsd,
+        provider,
+        connected: isActive ? liveMonitorState.connected : Boolean(provider !== 'NONE' && Number.isFinite(syncMs)),
+        reconnectRequired: isActive ? liveMonitorState.reconnectRequired : false,
+        lastSyncAtMs: Number.isFinite(syncMs) ? syncMs : null,
+        sparklineValues,
+        activeAlertsCount: isActive ? behavioralAlerts.length : 0,
+      };
+    });
+
+    return {
+      accounts,
+      activePortId: state.activePort,
+      lang: deskLang,
+      privacyMasked: state.privacyMasked,
+      updatedAtMs: Date.now(),
+    };
+  }, [
+    state.accounts,
+    state.activePort,
+    state.journal,
+    state.privacyMasked,
+    today,
+    deskLang,
+    activeFirmId,
+    activeTelemetrySeries,
+    behavioralAlerts.length,
+    floatingPnlUsd,
+    liveBridgeByPort,
+    liveMonitorState,
+    liveSyncMetaByPort,
+  ]);
+
   const deskAlerts = useDeskAlerts({
     uid: firebaseUid,
     lang: deskLang,
@@ -3378,6 +3468,7 @@ export default function App() {
     behavioralAlerts,
     liveFeed: liveFeedForAlerts,
     privacyMasked: state.privacyMasked,
+    snapshot: telegramDeskSnapshot,
   });
 
   const showRiskSupervisionPortfolio = Boolean(activePort) && !state.privacyMasked &&
