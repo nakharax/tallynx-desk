@@ -398,6 +398,22 @@ export const CalculatorPanel = React.memo(function CalculatorPanel({
             ))}
           </div>
         </div>
+
+        <footer
+          style={{
+            marginTop: '10px',
+            paddingTop: '8px',
+            borderTop: '1px solid var(--border-color)',
+            fontSize: '11px',
+            lineHeight: 1.45,
+            color: 'var(--text-muted)',
+          }}
+        >
+          {text(
+            'Mathematical risk & position-sizing calculator only — not financial advice, a trade signal, or automated execution. Broker contract specs, spreads, swaps, and slippage can differ from modeled values.',
+            'เครื่องคำนวณคณิตศาสตร์ความเสี่ยงและขนาดสัญญาเท่านั้น — ไม่ใช่คำแนะนำการลงทุน สัญญาณซื้อขาย หรือการส่งคำสั่งอัตโนมัติ สเปกสัญญา ค่าสเปรด สวอป และสลิปเพจของแต่ละโบรกเกอร์อาจแตกต่างจากค่าจำลอง'
+          )}
+        </footer>
       </div>
     </section>
   );

@@ -1,5 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import {
+  deleteUser,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
@@ -75,31 +76,24 @@ export interface FirestoreErrorInfo {
   path: string | null;
   authInfo: {
     userId?: string | null;
-    email?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
     tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
+    providerIds?: string[];
   };
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  // Never emit raw user email addresses in console logs or thrown error payloads (PDPA/GDPR data minimization).
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
+      providerIds:
+        auth.currentUser?.providerData?.map((provider) => provider.providerId).filter(Boolean) || [],
     },
     operationType,
     path,
@@ -177,6 +171,12 @@ export async function signInWithGooglePopup(): Promise<'signed_in' | 'redirectin
 
 export async function signOutFirebase() {
   return await signOut(auth);
+}
+
+export async function deleteFirebaseUserAccount(user: User): Promise<void> {
+  // Attempt to remove user-owned workspace document first if permitted by Firestore rules.
+  await deleteDoc(doc(db, 'workspaces', user.uid)).catch(() => null);
+  await deleteUser(user);
 }
 
 export async function resolveUserAdminStatus(user: User | null | undefined): Promise<boolean> {

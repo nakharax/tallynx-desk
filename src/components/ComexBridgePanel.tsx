@@ -24,7 +24,7 @@ const EXPORT_TABS: { key: keyof ComexBridgeExports; en: string; th: string }[] =
 
 const DATABENTO_TH: Record<DatabentoStatus, string> = {
   public: 'โหมด Strict Real-Tick: ปิดการใช้งาน Yahoo Finance GC=F แล้ว กรุณาใส่คีย์ Databento BYOK (GLBX.MDP3) เพื่อโหลดแท่งฟิวเจอร์สทองคำ COMEX อย่างเป็นทางการ',
-  used: 'แท่ง GC มาจากข้อมูล Databento GLBX.MDP3 อย่างเป็นทางการด้วยคีย์ของคุณ คู่กับราคาสปอต Swissquote XAU/USD BBO',
+  used: 'แท่ง GC มาจากข้อมูล Databento GLBX.MDP3 อย่างเป็นทางการด้วยคีย์ของคุณ คู่กับ Public Reference BBO (Swissquote) สำหรับ XAU/USD',
   'invalid-key': 'รูปแบบคีย์ Databento ไม่ถูกต้อง กรุณาตรวจสอบและบันทึกคีย์ Databento ที่ถูกต้อง',
   'access-denied': 'Databento ปฏิเสธการเข้าถึงข้อมูล GLBX.MDP3 กรุณาตรวจสอบสิทธิ์ CME Globex ของคีย์คุณ',
   empty: 'Databento ไม่มีแท่ง GC ที่ใช้ได้ในช่วงกรอบเวลานี้',
@@ -176,7 +176,7 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
             </span>
           </div>
           {snapshot && <p className="comex-bridge-source">
-            {t(snapshot.dataSource, 'Databento GLBX.MDP3 (BYOK) + สปอต Swissquote XAU/USD BBO')}
+            {t(snapshot.dataSource, 'Databento GLBX.MDP3 (BYOK) + Public Reference BBO (Swissquote)')}
             {' · '}{t('Checked', 'ตรวจสอบเมื่อ')} <time dateTime={snapshot.fetchedAt}>{dateFormat.format(new Date(snapshot.fetchedAt))}</time>
           </p>}
         </div>
@@ -217,8 +217,8 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
               </strong>
               <p>
                 {errorNote ?? t(
-                  'Yahoo Finance GC=F scraping is permanently disabled. Connect your personal Databento API key (GLBX.MDP3) to compute institutional COMEX Volume Profile & Basis against official Swissquote XAU/USD BBO.',
-                  'ปิดการดึงข้อมูล Yahoo Finance GC=F ถาวรแล้ว กรุณาเชื่อมต่อคีย์ Databento API ส่วนตัว (GLBX.MDP3) เพื่อคำนวณ COMEX Volume Profile และ Basis เทียบกับราคาสปอต Swissquote XAU/USD BBO อย่างเป็นทางการ'
+                  'Yahoo Finance GC=F scraping is permanently disabled. Connect your personal Databento API key (GLBX.MDP3) to compute COMEX Volume Profile & Basis against Public Reference BBO (Swissquote).',
+                  'ปิดการดึงข้อมูล Yahoo Finance GC=F ถาวรแล้ว กรุณาเชื่อมต่อคีย์ Databento API ส่วนตัว (GLBX.MDP3) เพื่อคำนวณ COMEX Volume Profile และ Basis เทียบกับ Public Reference BBO (Swissquote)'
                 )}
               </p>
             </div>

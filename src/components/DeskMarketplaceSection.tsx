@@ -343,6 +343,19 @@ const MarketplaceListingCard = memo(function MarketplaceListingCard({
                   )}
         </button>
       </div>
+      <div
+        style={{
+          marginTop: '6px',
+          fontSize: '10.5px',
+          lineHeight: 1.4,
+          color: 'var(--text-muted)',
+        }}
+      >
+        {t(
+          'Past performance does not indicate future results · Not financial advice or copy-trading.',
+          'ผลการดำเนินงานในอดีตไม่ยืนยันผลลัพธ์ในอนาคต · ไม่ใช่คำแนะนำการลงทุนหรือ Copy-Trading'
+        )}
+      </div>
     </article>
   );
 });
@@ -496,8 +509,7 @@ export const DeskMarketplaceSection: React.FC<DeskMarketplaceSectionProps> = ({
   const [sellerName, setSellerName] = useState(
     () =>
       auth.currentUser?.displayName ||
-      auth.currentUser?.email?.split('@')[0] ||
-      'Verified Desk Trader',
+      (auth.currentUser?.uid ? `trader_${auth.currentUser.uid.slice(0, 6)}` : 'Verified Desk Trader'),
   );
   const [bpSymbol, setBpSymbol] = useState('XAUUSD');
   const [bpTimeframe, setBpTimeframe] = useState('15m');
@@ -1860,6 +1872,23 @@ export const DeskMarketplaceSection: React.FC<DeskMarketplaceSectionProps> = ({
                   </tbody>
                 </table>
               </div>
+            </div>
+
+            <div
+              style={{
+                padding: '8px 10px',
+                borderRadius: 'var(--radius-xs)',
+                background: 'var(--bg-subtle)',
+                border: '1px solid var(--border-color)',
+                fontSize: '11px',
+                lineHeight: 1.45,
+                color: 'var(--text-muted)',
+              }}
+            >
+              {t(
+                'Past performance does not indicate future results · Not financial advice or copy-trading. Cryptographic SHA-256 verification confirms historical record integrity only and does not endorse any trading strategy.',
+                'ผลการดำเนินงานในอดีตไม่ยืนยันผลลัพธ์ในอนาคต · ไม่ใช่คำแนะนำการลงทุนหรือ Copy-Trading การยืนยันแฮช SHA-256 เป็นเพียงการตรวจความถูกต้องของข้อมูลย้อนหลัง ไม่ใช่การรับรองกลยุทธ์การเทรด'
+              )}
             </div>
           </div>
         </DeskDialog>

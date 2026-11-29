@@ -1,30 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  AI_MODEL_CATALOG, buildDatabentoRequestHeaders, buildDeskAiRequestHeaders, decodeCodexJwtMetadata,
-  getActiveDeskAiStatus, getAiProviderConnectionState, isDatabentoConnected, maskCredential, normalizeAiModel,
-  normalizeAiProvider, parseCodexCallbackInput,
+  AI_MODEL_CATALOG, buildDatabentoRequestHeaders, buildDeskAiRequestHeaders,
+  getActiveDeskAiStatus, getAiProviderConnectionState, isByokKeyFormat, isDatabentoConnected,
+  maskCredential, normalizeAiModel, normalizeAiProvider,
 } from './aiProviderConfig.ts';
 import { planModelRoute } from './geminiOrchestrator.ts';
-import { loadByokCredentials, refreshCodexOauthIfNeeded, saveByokCredentials } from './byokStorage.ts';
+import { loadByokCredentials, saveByokCredentials } from './byokStorage.ts';
 import { readFirebaseLookupCaller, resolvePlatformAiPrivilege, type PrivilegeDependencies } from '../../server/ai/platformPrivilege.ts';
-import { createDeskAiAccessResolver, streamOrGenerateCoachReply } from '../../server/ai/byokProvider.ts';
-import { aiUpstreamStatus } from '../../server/ai/byokProvider.ts';
+import {
+  aiUpstreamStatus, createDeskAiAccessResolver, streamOrGenerateCoachReply, verifyPersonalAiConnection,
+} from '../../server/ai/byokProvider.ts';
 
 const google = 'AIza' + 'a'.repeat(35);
 const openrouter = 'sk-or-v1-' + 'b'.repeat(64);
+const openAiKey = 'sk-proj-example123456789';
 const jwt = (payload: object) => 'eyJhbGciOiJIUzI1NiJ9.' + Buffer.from(JSON.stringify(payload)).toString('base64url') + '.signature';
 
 test('credential headers only contain the selected credential, and the mask never reveals characters', () => {
-  const headers = buildDeskAiRequestHeaders({ provider: 'google', key: google, model: 'gemini-2.5-pro', chatgptAccountId: 'account-a' });
+  const headers = buildDeskAiRequestHeaders({ provider: 'google', key: google, model: 'gemini-2.5-pro' });
   assert.deepEqual(headers, { 'X-TallyNX-AI-Provider': 'google', 'X-TallyNX-AI-Key': google, 'X-TallyNX-AI-Model': 'gemini-2.5-pro' });
   assert.deepEqual(buildDeskAiRequestHeaders({ provider: 'platform', key: google }), { 'X-TallyNX-AI-Provider': 'platform' });
+  assert.deepEqual(buildDeskAiRequestHeaders({ provider: 'codex_oauth', key: openAiKey, model: 'gpt-6.2-sol' }), {
+    'X-TallyNX-AI-Provider': 'codex_oauth',
+    'X-TallyNX-AI-Key': openAiKey,
+    'X-TallyNX-AI-Model': 'gpt-6.2-sol',
+  });
+  // Legacy JWT consumer OAuth tokens are rejected and never placed in headers
+  assert.deepEqual(buildDeskAiRequestHeaders({ provider: 'codex_oauth', key: jwt({ exp: 2_000_000_000 }) }), {
+    'X-TallyNX-AI-Provider': 'codex_oauth',
+  });
   assert.deepEqual(buildDatabentoRequestHeaders('db-example'), { 'X-TallyNX-Databento-Key': 'db-example' });
   assert.deepEqual(buildDatabentoRequestHeaders('db-example\nother'), {});
   assert.equal(maskCredential(google), '••••••••');
 });
 
-test('credential storage isolates signed-in profiles and the guest profile', () => {
+test('credential storage isolates signed-in profiles, guest profile, and drops legacy consumer OAuth tokens', () => {
   const data = new Map<string, string>();
   const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
   saveByokCredentials(null, { ...loadByokCredentials(null, storage), googleKey: google }, storage);
@@ -34,10 +45,22 @@ test('credential storage isolates signed-in profiles and the guest profile', () 
   assert.equal(loadByokCredentials('guest', storage).googleKey, undefined);
   assert.equal(loadByokCredentials(null, storage).googleKey, google);
   assert.ok(data.has('TALLYNX_BYOK_CREDENTIALS_V1_alice'));
+
+  // Legacy consumer OAuth payload stored in localStorage must be stripped on load
+  data.set('TALLYNX_BYOK_CREDENTIALS_V1_legacy', JSON.stringify({
+    provider: 'codex_oauth',
+    models: { codex_oauth: 'gpt-5.4' },
+    codex: { accessToken: jwt({ exp: 2_000_000_000 }), refreshToken: 'rt-legacy' },
+  }));
+  const loadedLegacy = loadByokCredentials('legacy', storage);
+  assert.equal(loadedLegacy.provider, 'codex_oauth');
+  assert.equal(loadedLegacy.openAiKey, undefined);
+  assert.equal('codex' in loadedLegacy, false);
 });
 
 test('normalizes aliases and validates provider-specific model IDs', () => {
   assert.equal(normalizeAiProvider(' OpenRouter '), 'openrouter');
+  assert.equal(normalizeAiProvider('openai'), 'codex_oauth');
   assert.equal(normalizeAiProvider('unknown'), undefined);
   assert.equal(normalizeAiModel('google', 'models/Gemini-4-Neon'), 'gemini-4-neon');
   assert.equal(normalizeAiModel('google', 'models/Gemini-2.5-Pro'), 'gemini-2.5-pro');
@@ -54,6 +77,9 @@ test('normalizes aliases and validates provider-specific model IDs', () => {
   assert.equal(normalizeAiModel('openrouter', 'gemini-4-neon'), undefined);
   assert.equal(normalizeAiModel('google', 'gemini-4-neon\r\nAuthorization'), undefined);
   assert.equal(normalizeAiModel('google', google), undefined);
+  assert.equal(normalizeAiModel('codex_oauth', jwt({ exp: 2_000_000_000 })), undefined);
+  assert.equal(isByokKeyFormat('codex_oauth', openAiKey), true);
+  assert.equal(isByokKeyFormat('codex_oauth', jwt({ exp: 2_000_000_000 })), false);
   for (const [provider, models] of Object.entries(AI_MODEL_CATALOG)) {
     for (const model of models) {
       assert.equal(normalizeAiModel(provider as keyof typeof AI_MODEL_CATALOG, model), model);
@@ -73,29 +99,24 @@ test('planModelRoute prioritizes selected platform frontier models and cascades 
   assert.equal(plan.candidateModels.length, 6);
 });
 
-test('reports per-provider connection state accurately across connected, expired, unavailable, and disconnected', () => {
+test('reports per-provider connection state accurately across connected, unavailable, and disconnected', () => {
   const now = 2_000_000_000_000;
-  const freshJwt = jwt({ exp: 2_000_003_600 });
-  const expiredJwt = jwt({ exp: 1_999_999_000 });
-  assert.equal(getAiProviderConnectionState('platform', {}, { eligible: true, configured: true }, now), 'connected');
-  assert.equal(getAiProviderConnectionState('platform', {}, { eligible: true, configured: false }, now), 'unavailable');
-  assert.equal(getAiProviderConnectionState('platform', {}, { eligible: false, configured: true }, now), 'disconnected');
-  assert.equal(getAiProviderConnectionState('google', { googleKey: google }, null, now), 'connected');
-  assert.equal(getAiProviderConnectionState('google', {}, null, now), 'disconnected');
-  assert.equal(getAiProviderConnectionState('openrouter', { openrouterKey: openrouter }, null, now), 'connected');
-  assert.equal(getAiProviderConnectionState('openrouter', {}, null, now), 'disconnected');
-  assert.equal(getAiProviderConnectionState('codex_oauth', { openAiKey: 'sk-proj-example123456789' }, null, now), 'connected');
-  assert.equal(getAiProviderConnectionState('codex_oauth', { codex: { accessToken: freshJwt, expiresAt: now + 3_600_000 } }, null, now), 'connected');
-  assert.equal(getAiProviderConnectionState('codex_oauth', { codex: { accessToken: expiredJwt, expiresAt: now - 1_000 } }, null, now), 'expired');
-  assert.equal(getAiProviderConnectionState('codex_oauth', { codex: { accessToken: expiredJwt, refreshToken: 'rt-1', expiresAt: now - 1_000 } }, null, now), 'connected');
-  assert.equal(getAiProviderConnectionState('codex_oauth', {}, null, now), 'disconnected');
+  assert.equal(getAiProviderConnectionState('platform', {}, { eligible: true, configured: true }), 'connected');
+  assert.equal(getAiProviderConnectionState('platform', {}, { eligible: true, configured: false }), 'unavailable');
+  assert.equal(getAiProviderConnectionState('platform', {}, { eligible: false, configured: true }), 'disconnected');
+  assert.equal(getAiProviderConnectionState('google', { googleKey: google }, null), 'connected');
+  assert.equal(getAiProviderConnectionState('google', {}, null), 'disconnected');
+  assert.equal(getAiProviderConnectionState('openrouter', { openrouterKey: openrouter }, null), 'connected');
+  assert.equal(getAiProviderConnectionState('openrouter', {}, null), 'disconnected');
+  assert.equal(getAiProviderConnectionState('codex_oauth', { openAiKey }, null), 'connected');
+  assert.equal(getAiProviderConnectionState('codex_oauth', {}, null), 'disconnected');
   assert.equal(isDatabentoConnected('db-valid-key'), true);
   assert.equal(isDatabentoConnected(undefined), false);
   assert.equal(normalizeAiModel('platform', 'gemma-4-31b-it'), 'gemma-4-31b-it');
   assert.equal(normalizeAiModel('platform', 'gemma-4-26b-a4b-it'), 'gemma-4-26b-a4b-it');
   assert.deepEqual(getActiveDeskAiStatus({ provider: 'google', googleKey: google }, null, now), { provider: 'google', state: 'connected' });
   assert.deepEqual(getActiveDeskAiStatus({ provider: 'codex_oauth' }, null, now), { provider: 'codex_oauth', state: 'disconnected' });
-  assert.deepEqual(getActiveDeskAiStatus({ provider: 'codex_oauth', codex: { accessToken: expiredJwt, expiresAt: now - 1_000 } }, null, now), { provider: 'codex_oauth', state: 'expired' });
+  assert.deepEqual(getActiveDeskAiStatus({ provider: 'codex_oauth', openAiKey }, null, now), { provider: 'codex_oauth', state: 'connected' });
   assert.deepEqual(getActiveDeskAiStatus({ provider: 'platform' }, 'founder-uid', now, true), { provider: 'platform', state: 'connected' });
   assert.deepEqual(getActiveDeskAiStatus({ provider: 'platform' }, 'free-user-uid', now, false), { provider: 'platform', state: 'disconnected' });
   assert.deepEqual(getActiveDeskAiStatus({}, 'free-user-uid', now, false), { provider: null, state: 'disconnected' });
@@ -104,7 +125,7 @@ test('reports per-provider connection state accurately across connected, expired
   assert.deepEqual(getActiveDeskAiStatus({}, null, now), { provider: null, state: 'disconnected' });
 });
 
-test('Desk access reads the platform key only after privilege verification and never falls back from personal providers', async () => {
+test('Desk access reads the platform key only after privilege verification and never accepts unofficial OAuth JWTs', async () => {
   let platformReads = 0;
   const unprivileged = { eligible: false, role: null, uid: 'free-user' } as const;
   const resolve = createDeskAiAccessResolver({
@@ -123,6 +144,7 @@ test('Desk access reads the platform key only after privilege verification and n
     { Authorization: 'Bearer free' },
     { Authorization: 'Bearer founder', 'X-TallyNX-AI-Provider': 'google' },
     { Authorization: 'Bearer founder', 'X-TallyNX-AI-Provider': 'unrecognized' },
+    { 'X-TallyNX-AI-Provider': 'codex_oauth', 'X-TallyNX-AI-Key': jwt({ exp: 2_000_000_000 }) },
   ];
   for (const headers of denied) {
     const result = await resolve(request(headers), 'text');
@@ -132,6 +154,8 @@ test('Desk access reads the platform key only after privilege verification and n
   const guestGoogle = await resolve(request(buildDeskAiRequestHeaders({ provider: 'google', key: google })), 'voice');
   assert.ok(guestGoogle.ok && guestGoogle.connection.key === google);
   assert.match(guestGoogle.rateSubject, /^ip:[a-f0-9]{64}$/);
+  const guestOpenAi = await resolve(request(buildDeskAiRequestHeaders({ provider: 'codex_oauth', key: openAiKey })), 'text');
+  assert.ok(guestOpenAi.ok && guestOpenAi.connection.key === openAiKey);
   const guestRouter = request(buildDeskAiRequestHeaders({ provider: 'openrouter', key: openrouter }));
   assert.equal((await resolve(guestRouter, 'text')).ok, true);
   assert.equal((await resolve(guestRouter, 'voice')).ok, false);
@@ -144,43 +168,6 @@ test('Desk access reads the platform key only after privilege verification and n
   const founder = await resolve(request({ Authorization: 'Bearer founder' }), 'text');
   assert.ok(founder.ok && founder.connection.provider === 'platform');
   assert.equal(platformReads, 1);
-});
-
-test('parses callback, raw code and auth.json while decoding display-only token metadata', () => {
-  assert.deepEqual(parseCodexCallbackInput('http://localhost:1455/auth/callback?code=test-code&state=xyz'), { kind: 'code', code: 'test-code', state: 'xyz' });
-  assert.deepEqual(parseCodexCallbackInput('localhost:1455/auth/callback?code=test-code&state=xyz'), { kind: 'code', code: 'test-code', state: 'xyz' });
-  assert.deepEqual(parseCodexCallbackInput('http://127.0.0.1:1455/auth/callback/?code=test-code&state=xyz#_=_'), { kind: 'code', code: 'test-code', state: 'xyz' });
-  assert.deepEqual(parseCodexCallbackInput('?code=test-code&state=xyz'), { kind: 'code', code: 'test-code', state: 'xyz' });
-  assert.deepEqual(parseCodexCallbackInput('test-code'), { kind: 'code', code: 'test-code' });
-  assert.equal(parseCodexCallbackInput('http://evil.example/auth/callback?code=test-code&state=xyz'), null);
-  assert.equal(parseCodexCallbackInput('http://localhost:1455/auth/callback?code=a&code=b&state=xyz'), null);
-  const accessToken = jwt({ exp: 2000000000, 'https://api.openai.com/auth': { chatgpt_account_id: 'account-a', chatgpt_plan_type: 'plus' }, 'https://api.openai.com/profile': { email: 'example@example.com' } });
-  const metadata = { accountEmail: 'example@example.com', planType: 'plus', chatgptAccountId: 'account-a', expiresAt: 2000000000000 };
-  assert.deepEqual(decodeCodexJwtMetadata(accessToken), metadata);
-  assert.deepEqual(parseCodexCallbackInput(JSON.stringify({ tokens: { access_token: accessToken, refresh_token: 'rt-example' } })), {
-    kind: 'oauth', credential: { ...metadata, accessToken, refreshToken: 'rt-example' },
-  });
-  assert.deepEqual(decodeCodexJwtMetadata('broken'), {});
-});
-
-test('a denied Web Locks request leaves configured Codex credentials usable', async t => {
-  const locks = Object.getOwnPropertyDescriptor(navigator, 'locks');
-  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const values = new Map<string, string>();
-  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: async () => { throw new Error('Denied'); } } });
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-  } });
-  t.after(() => {
-    if (locks) Object.defineProperty(navigator, 'locks', locks);
-    else Reflect.deleteProperty(navigator, 'locks');
-    if (storage) Object.defineProperty(globalThis, 'localStorage', storage);
-    else Reflect.deleteProperty(globalThis, 'localStorage');
-  });
-  const accessToken = jwt({ exp: Math.floor(Date.now() / 1000) + 30 });
-  assert.equal(saveByokCredentials(null, { provider: 'codex_oauth', models: {}, codex: { accessToken, refreshToken: 'refresh-example' } }), true);
-  assert.equal((await refreshCodexOauthIfNeeded(null)).codex?.accessToken, accessToken);
 });
 
 test('privilege requires a verified caller, honors active entitlements, and expires cached lookups', async () => {
@@ -266,32 +253,33 @@ test('OpenRouter SSE is translated into text deltas without including provider c
   assert.equal(result.reply, 'Audit ready');
 });
 
-test('Codex and OpenAI API credentials select distinct endpoints and authentication headers', async () => {
+test('Official OpenAI API BYOK calls api.openai.com/v1/responses and /v1/models with tallynx-desk User-Agent', async () => {
   const signal = new AbortController().signal;
   const input = { system: 'Summarize the audit.', prompt: 'Proceed.' };
-  const token = jwt({ exp: 2000000000 });
-  const codex = await streamOrGenerateCoachReply(
-    { provider: 'codex_oauth', key: token, chatgptAccountId: 'account-a', model: 'gpt-5.4' },
-    input, { signal, fetcher: async (url, init) => {
-      const headers = new Headers(init?.headers);
-      assert.equal(url, 'https://chatgpt.com/backend-api/codex/responses');
-      assert.equal(headers.get('originator'), 'codex_cli_rs');
-      assert.equal(headers.get('chatgpt-account-id'), 'account-a');
-      assert.equal(String(init?.body).includes(token), false);
-      return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Codex response' }] }] });
-    } },
-  );
   const openai = await streamOrGenerateCoachReply(
-    { provider: 'codex_oauth', key: 'sk-proj-example123456789', chatgptAccountId: 'ignored', model: 'gpt-4.1' },
+    { provider: 'codex_oauth', key: openAiKey, model: 'gpt-5.4' },
     input, { signal, fetcher: async (url, init) => {
       const headers = new Headers(init?.headers);
-      assert.equal(url, 'https://api.openai.com/v1/chat/completions');
+      assert.equal(url, 'https://api.openai.com/v1/responses');
+      assert.equal(headers.get('authorization'), `Bearer ${openAiKey}`);
+      assert.equal(headers.get('user-agent'), 'tallynx-desk/5.7.0');
+      assert.equal(headers.get('originator'), null);
       assert.equal(headers.get('chatgpt-account-id'), null);
-      return Response.json({ choices: [{ message: { content: 'OpenAI response' } }] });
+      assert.equal(String(init?.body).includes(openAiKey), false);
+      return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'OpenAI official response' }] }] });
     } },
   );
-  assert.equal(codex.reply, 'Codex response');
-  assert.equal(openai.reply, 'OpenAI response');
+  assert.equal(openai.reply, 'OpenAI official response');
+
+  const verifyStatus = await verifyPersonalAiConnection(
+    { provider: 'codex_oauth', key: openAiKey, model: 'gpt-5.4' },
+    async (url, init) => {
+      assert.equal(url, 'https://api.openai.com/v1/models');
+      assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${openAiKey}`);
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(verifyStatus, 200);
 });
 
 test('accepts a provider stream framed with CR delimiters and reports the actual model', async () => {
@@ -331,14 +319,17 @@ test('Google BYOK forwards a custom model and rejects content stopped at the tok
     }), error => aiUpstreamStatus(error) === 502);
 });
 
-test('uses a completed Codex output item when streamed deltas and terminal output are absent', async () => {
-  const result = await streamOrGenerateCoachReply({ provider: 'codex_oauth', key: jwt({}), model: 'gpt-5.4' },
+test('uses a completed OpenAI Responses API output item when streamed deltas and terminal output are absent', async () => {
+  const result = await streamOrGenerateCoachReply({ provider: 'codex_oauth', key: openAiKey, model: 'gpt-5.4' },
     { system: 'Review the audit.', prompt: 'Proceed.' }, {
       signal: AbortSignal.timeout(1000),
-      fetcher: async () => new Response([
-        'data: {"type":"response.output_item.done","item":{"type":"message","content":[{"type":"output_text","text":"Observed risk"}]}}',
-        'data: {"type":"response.completed","response":{"model":"gpt-5.4"}}',
-      ].join('\n\n') + '\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
+      fetcher: async (url) => {
+        assert.equal(url, 'https://api.openai.com/v1/responses');
+        return new Response([
+          'data: {"type":"response.output_item.done","item":{"type":"message","content":[{"type":"output_text","text":"Observed risk"}]}}',
+          'data: {"type":"response.completed","response":{"model":"gpt-5.4"}}',
+        ].join('\n\n') + '\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+      },
     });
   assert.equal(result.reply, 'Observed risk');
 });

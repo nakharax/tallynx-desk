@@ -3,8 +3,8 @@ import { isIP } from 'node:net';
 import { FinishReason, GoogleGenAI } from '@google/genai';
 import { isEventStream, readServerSentEvents } from '../../src/utils/serverSentEvents.js';
 import {
-  AI_HEADERS, AI_MODEL_CATALOG, asRecord, decodeCodexJwtMetadata, isByokKeyFormat, isOpenAiApiKey,
-  normalizeAiModel, normalizeAiProvider, normalizeCodexAccountId, normalizeHeaderSecret,
+  AI_HEADERS, AI_MODEL_CATALOG, asRecord, isByokKeyFormat,
+  normalizeAiModel, normalizeAiProvider, normalizeHeaderSecret,
   type ByokProvider,
 } from '../../src/utils/aiProviderConfig.js';
 import {
@@ -16,13 +16,13 @@ import {
 } from '../../src/utils/geminiOrchestrator.js';
 import type { PlatformAiPrivilege, VerifiedAiCaller } from './platformPrivilege.js';
 
-export const BYOK_REQUIRED_MESSAGE = 'Connect a valid provider key in Settings → API Keys / Codex OAuth.';
+export const BYOK_REQUIRED_MESSAGE = 'Connect a valid provider key in Settings → API Keys (BYOK).';
+const TALLYNX_USER_AGENT = 'tallynx-desk/5.7.0';
 
 export type PersonalAiConnection = {
   provider: ByokProvider;
   key: string;
   model: string;
-  chatgptAccountId?: string;
 };
 export type GoogleAiConnection = { provider: 'platform' | 'google'; key: string; model?: string };
 export type AiConnection = GoogleAiConnection | (PersonalAiConnection & { provider: 'openrouter' | 'codex_oauth' });
@@ -58,12 +58,9 @@ export function readPersonalAiConnection(req: Pick<AiRequest, 'get'>): PersonalA
   if (!provider || provider === 'platform') return null;
   const key = normalizeHeaderSecret(req.get(AI_HEADERS.key));
   if (!key) return null;
-  const account = provider === 'codex_oauth' && !isOpenAiApiKey(key)
-    ? decodeCodexJwtMetadata(key).chatgptAccountId ?? normalizeCodexAccountId(req.get(AI_HEADERS.account))
-    : undefined;
   const model = normalizeAiModel(provider, req.get(AI_HEADERS.model)) ?? AI_MODEL_CATALOG[provider][0];
-  if (!isByokKeyFormat(provider, key, account) || model === key.toLowerCase()) return null;
-  return { provider, key, model, ...(account ? { chatgptAccountId: account } : {}) };
+  if (!isByokKeyFormat(provider, key) || model === key.toLowerCase()) return null;
+  return { provider, key, model };
 }
 
 export function createDeskAiAccessResolver(deps: AccessDependencies) {
@@ -121,7 +118,7 @@ export function createGoogleAiClient(key: string, apiVersion?: 'v1alpha' | 'v1be
       ...(apiVersion ? { apiVersion } : {}),
       timeout: 25_000,
       ...(fetcher ? { fetch: fetcher } : {}),
-      headers: { 'User-Agent': 'aistudio-build' },
+      headers: { 'User-Agent': TALLYNX_USER_AGENT },
     },
   });
 }
@@ -150,32 +147,28 @@ export function assertCompleteGoogleReply(finishReason?: FinishReason): void {
   }
 }
 
-export const CODEX_ORIGINATOR = 'codex_cli_rs';
-const CODEX_API = 'https://chatgpt.com/backend-api';
 const OPENAI_API = 'https://api.openai.com/v1';
 const OPENROUTER_API = 'https://openrouter.ai/api/v1';
 type TextConnection = Exclude<AiConnection, GoogleAiConnection>;
 
-function usesCodexBackend(connection: PersonalAiConnection): boolean {
-  return connection.provider === 'codex_oauth' && !isOpenAiApiKey(connection.key);
+function usesOpenAiResponsesApi(connection: PersonalAiConnection): boolean {
+  return connection.provider === 'codex_oauth';
 }
 
 function textProviderHeaders(connection: PersonalAiConnection): Record<string, string> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${connection.key}` };
-  if (usesCodexBackend(connection)) {
-    headers.originator = CODEX_ORIGINATOR;
-    headers['User-Agent'] = `${CODEX_ORIGINATOR}/0.1.0`;
-    headers.Accept = 'application/json';
-    if (connection.chatgptAccountId) headers['chatgpt-account-id'] = connection.chatgptAccountId;
-  }
-  return headers;
+  return {
+    Authorization: `Bearer ${connection.key}`,
+    'User-Agent': TALLYNX_USER_AGENT,
+  };
 }
 
 export async function verifyPersonalAiConnection(connection: PersonalAiConnection, fetcher = fetch): Promise<number> {
   const url = connection.provider === 'google' ? 'https://generativelanguage.googleapis.com/v1beta/models'
     : connection.provider === 'openrouter' ? `${OPENROUTER_API}/key`
-    : usesCodexBackend(connection) ? `${CODEX_API}/wham/usage` : `${OPENAI_API}/models`;
-  const headers = connection.provider === 'google' ? { 'x-goog-api-key': connection.key } : textProviderHeaders(connection);
+    : `${OPENAI_API}/models`;
+  const headers = connection.provider === 'google'
+    ? { 'x-goog-api-key': connection.key, 'User-Agent': TALLYNX_USER_AGENT }
+    : textProviderHeaders(connection);
   const response = await fetcher(url, { headers, redirect: 'error', signal: AbortSignal.timeout(8_000) });
   if (connection.provider === 'google' && response.status === 400) {
     const error = await response.text();
@@ -196,9 +189,9 @@ interface CoachPrompt {
 type CoachStream = { onText: (delta: string) => void };
 type ReportSchema = ReturnType<typeof import('../../src/utils/riskSupervisionReport.js').buildRiskSupervisionResponseSchema>;
 
-function textFromResponse(payload: unknown, codex: boolean): string {
+function textFromResponse(payload: unknown, responsesApi: boolean): string {
   const value = asRecord(payload);
-  if (codex) {
+  if (responsesApi) {
     if (typeof value?.output_text === 'string') return value.output_text;
     const output: unknown[] = Array.isArray(value?.output) ? value.output : [];
     return output.map(item => {
@@ -249,7 +242,7 @@ const MAX_PROVIDER_TEXT = 256_000;
 
 async function readProviderStream(response: Response, connection: TextConnection, onText?: CoachStream['onText']) {
   if (!response.body) throw new AiUpstreamError(502);
-  const codex = usesCodexBackend(connection);
+  const responsesApi = usesOpenAiResponsesApi(connection);
   let model = connection.model;
   let reply = '';
   let finished = false;
@@ -263,28 +256,28 @@ async function readProviderStream(response: Response, connection: TextConnection
 
   for await (const { data } of readServerSentEvents(response.body)) {
     if (data === '[DONE]') {
-      if (!codex) finished = true;
+      if (!responsesApi) finished = true;
       break;
     }
     const value = parseProviderPayload(data);
     assertProviderSuccess(value);
     const choice = firstChoice(value);
-    const codexResponse = asRecord(value.response);
-    model = normalizeAiModel(connection.provider, codex ? codexResponse?.model : value.model) ?? model;
-    const delta = codex
+    const openAiResponse = asRecord(value.response);
+    model = normalizeAiModel(connection.provider, responsesApi ? openAiResponse?.model : value.model) ?? model;
+    const delta = responsesApi
       ? value.type === 'response.output_text.delta' ? value.delta : undefined
       : asRecord(choice?.delta)?.content;
     if (typeof delta === 'string') append(delta);
-    if (codex && value.type === 'response.output_item.done') {
+    if (responsesApi && value.type === 'response.output_item.done') {
       outputItems += textFromResponse({ output: [value.item] }, true);
       if (outputItems.length > MAX_PROVIDER_TEXT) throw new AiUpstreamError(502);
     }
-    if (codex && value.type === 'response.completed') {
-      if (!reply.trim()) append(textFromResponse(codexResponse, true) || outputItems);
+    if (responsesApi && value.type === 'response.completed') {
+      if (!reply.trim()) append(textFromResponse(openAiResponse, true) || outputItems);
       finished = true;
       break;
     }
-    if (!codex && choice?.finish_reason === 'stop') finished = true;
+    if (!responsesApi && choice?.finish_reason === 'stop') finished = true;
   }
   if (!finished || !reply.trim()) throw new AiUpstreamError(502);
   return { reply, model };
@@ -294,13 +287,12 @@ async function requestTextProvider(
   connection: TextConnection, input: CoachPrompt, signal: AbortSignal, schema?: ReportSchema, stream?: CoachStream,
   fetcher: typeof fetch = fetch,
 ): Promise<{ reply: string; model: string }> {
-  const codex = usesCodexBackend(connection);
-  const openrouter = connection.provider === 'openrouter';
-  const url = codex ? `${CODEX_API}/codex/responses` : `${openrouter ? OPENROUTER_API : OPENAI_API}/chat/completions`;
+  const responsesApi = usesOpenAiResponsesApi(connection);
+  const url = responsesApi ? `${OPENAI_API}/responses` : `${OPENROUTER_API}/chat/completions`;
   const history = input.history ?? [];
   const prompt = { role: 'user' as const, content: input.prompt };
   const format = schema ? { name: 'risk_supervision', schema, strict: true } : undefined;
-  const request = codex ? {
+  const request = responsesApi ? {
     model: connection.model,
     instructions: input.system,
     input: [...history, prompt].map(message => ({
@@ -308,14 +300,15 @@ async function requestTextProvider(
       role: message.role,
       content: [{ type: message.role === 'assistant' ? 'output_text' : 'input_text', text: message.content }],
     })),
-    stream: true,
+    stream: Boolean(stream),
     store: false,
+    max_output_tokens: 8_000,
     ...(format ? { text: { format: { type: 'json_schema', ...format } } } : {}),
   } : {
     model: connection.model,
     messages: [{ role: 'system', content: input.system }, ...history, prompt],
     stream: Boolean(stream),
-    ...(openrouter ? { max_tokens: 8_000 } : { max_completion_tokens: 8_000, store: false }),
+    max_tokens: 8_000,
     ...(format ? { response_format: { type: 'json_schema', json_schema: format } } : {}),
   };
 
@@ -324,7 +317,7 @@ async function requestTextProvider(
     headers: {
       ...textProviderHeaders(connection),
       'Content-Type': 'application/json',
-      Accept: codex || stream ? 'text/event-stream, application/json' : 'application/json',
+      Accept: stream ? 'text/event-stream, application/json' : 'application/json',
     },
     body: JSON.stringify(request),
     redirect: 'error',
@@ -337,7 +330,7 @@ async function requestTextProvider(
   if (isEventStream(response)) return readProviderStream(response, connection, stream?.onText);
   const value = parseProviderPayload(await response.text());
   assertProviderSuccess(value);
-  const reply = textFromResponse(value, codex);
+  const reply = textFromResponse(value, responsesApi);
   if (!reply.trim() || reply.length > MAX_PROVIDER_TEXT) throw new AiUpstreamError(502);
   stream?.onText(reply);
   return { reply, model: normalizeAiModel(connection.provider, value.model) ?? connection.model };

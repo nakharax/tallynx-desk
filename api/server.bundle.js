@@ -371,7 +371,7 @@ function createDecisionGenAIClient(apiKey) {
       apiVersion: "v1beta",
       timeout: 7e3,
       headers: {
-        "User-Agent": "aistudio-build"
+        "User-Agent": "tallynx-desk/5.7.0"
       }
     }
   });
@@ -2007,7 +2007,7 @@ function createMallRouter(options) {
   async function requireMallAuth(req, res) {
     const caller = await options.verifyUser(req.headers.authorization).catch(() => null);
     if (caller) {
-      const base = caller.email ? caller.email.split("@")[0] : caller.displayName || `trader_${caller.uid.slice(0, 8)}`;
+      const base = caller.displayName?.trim() || `trader_${caller.uid.slice(0, 6)}`;
       return { uid: caller.uid, derivedHandle: mallHandle(base), authenticatedBy: "firebase" };
     }
     const bridgeKey = readBridgeKey(req);
@@ -2690,12 +2690,8 @@ var AI_HEADERS = {
   provider: "X-TallyNX-AI-Provider",
   model: "X-TallyNX-AI-Model",
   key: "X-TallyNX-AI-Key",
-  account: "X-TallyNX-Codex-Account-Id",
   databento: "X-TallyNX-Databento-Key",
-  twelveData: "X-TallyNX-TwelveData-Key",
-  oauthCode: "X-TallyNX-Codex-Code",
-  oauthVerifier: "X-TallyNX-Codex-Verifier",
-  oauthState: "X-TallyNX-Codex-State"
+  twelveData: "X-TallyNX-TwelveData-Key"
 };
 var AI_MODEL_CATALOG = {
   platform: [
@@ -2752,11 +2748,9 @@ var AI_MODEL_CATALOG = {
     "gpt-6.2-sol",
     "gpt-6.1-sol",
     "gpt-5.4",
-    "gpt-5.3-codex",
     "o3"
   ]
 };
-var CODEX_CALLBACK_URI = "http://localhost:1455/auth/callback";
 function asRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
 }
@@ -2767,10 +2761,13 @@ function normalizeAiProvider(value) {
   if (provider === "openai" || provider === "codex") return "codex_oauth";
   return Object.hasOwn(AI_MODEL_CATALOG, provider) ? provider : void 0;
 }
+function looksLikeJwtSecret(value) {
+  return /^eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$/.test(value);
+}
 function normalizeAiModel(provider, value) {
   if (typeof value !== "string") return void 0;
   const id = value.trim();
-  if (isOpenAiApiKey(id) || /^sk-or-v1-/i.test(id) || /^AIza[a-zA-Z0-9_-]{35}$/.test(id) || isCodexAccessToken(id)) return void 0;
+  if (isOpenAiApiKey(id) || /^sk-or-v1-/i.test(id) || /^AIza[a-zA-Z0-9_-]{35}$/.test(id) || looksLikeJwtSecret(id)) return void 0;
   const model = id.toLowerCase();
   if (provider === "platform") return AI_MODEL_CATALOG.platform.some((candidate) => candidate === model) ? model : void 0;
   if (provider === "google") {
@@ -2787,19 +2784,13 @@ function normalizeHeaderSecret(value, maxLength = 8e3) {
   const trimmed = value.trim();
   return trimmed && trimmed.length <= maxLength && /^[!-~]+$/.test(trimmed) ? trimmed : void 0;
 }
-function normalizeCodexAccountId(value) {
-  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value) ? value : void 0;
-}
 function isOpenAiApiKey(key) {
   return /^sk-(?!or-v1-)[a-zA-Z0-9_-]{12,}$/.test(key);
 }
-function isCodexAccessToken(key) {
-  return /^eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$/.test(key);
-}
-function isByokKeyFormat(provider, key, accountId) {
+function isByokKeyFormat(provider, key) {
   if (provider === "google") return /^AIza[a-zA-Z0-9_-]{35}$/.test(key);
   if (provider === "openrouter") return /^sk-or-v1-[a-zA-Z0-9_-]{16,}$/.test(key);
-  return isOpenAiApiKey(key) || isCodexAccessToken(key) || Boolean(accountId && /^[a-zA-Z0-9._~-]{16,}$/.test(key));
+  return isOpenAiApiKey(key);
 }
 function buildDatabentoRequestHeaders(key) {
   const clean = normalizeHeaderSecret(key, 256);
@@ -2808,54 +2799,6 @@ function buildDatabentoRequestHeaders(key) {
 function buildTwelveDataRequestHeaders(key) {
   const clean = normalizeHeaderSecret(key, 64);
   return clean && /^[a-zA-Z0-9_-]{16,64}$/.test(clean) ? { [AI_HEADERS.twelveData]: clean } : {};
-}
-function displayString(value, limit) {
-  return typeof value === "string" && value.length > 0 && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value) ? value : void 0;
-}
-function decodeCodexJwtMetadata(token) {
-  if (typeof token !== "string" || token.length > 24e3 || !isCodexAccessToken(token)) return {};
-  try {
-    const encoded = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
-    const claims = asRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
-    if (!claims) return {};
-    const auth = asRecord(claims["https://api.openai.com/auth"]);
-    const profile = asRecord(claims["https://api.openai.com/profile"]);
-    const email = displayString(claims.email ?? profile?.email, 254);
-    const accountEmail = email && /^[^\s@]+@[^\s@]+$/.test(email) ? email : void 0;
-    const plan = displayString(auth?.chatgpt_plan_type ?? claims.chatgpt_plan_type, 40);
-    const planType = plan && /^[a-zA-Z0-9_-]+$/.test(plan) ? plan : void 0;
-    const chatgptAccountId = normalizeCodexAccountId(auth?.chatgpt_account_id ?? claims.chatgpt_account_id);
-    const expiresAt = typeof claims.exp === "number" && Number.isSafeInteger(claims.exp) && claims.exp > 0 && claims.exp < 864e10 ? claims.exp * 1e3 : void 0;
-    return {
-      ...accountEmail ? { accountEmail } : {},
-      ...planType ? { planType } : {},
-      ...chatgptAccountId ? { chatgptAccountId } : {},
-      ...expiresAt ? { expiresAt } : {}
-    };
-  } catch {
-    return {};
-  }
-}
-function readCodexOauthCredential(value) {
-  const source = asRecord(value);
-  if (!source) return void 0;
-  const accessToken = normalizeHeaderSecret(source.accessToken ?? source.access_token);
-  const idMetadata = decodeCodexJwtMetadata(source.id_token);
-  const accessMetadata = decodeCodexJwtMetadata(accessToken);
-  const chatgptAccountId = accessMetadata.chatgptAccountId ?? idMetadata.chatgptAccountId ?? normalizeCodexAccountId(source.chatgptAccountId ?? source.account_id);
-  if (!accessToken || isOpenAiApiKey(accessToken) || !isByokKeyFormat("codex_oauth", accessToken, chatgptAccountId)) return void 0;
-  const refreshToken = normalizeHeaderSecret(source.refreshToken ?? source.refresh_token);
-  const expiry = source.expiresAt;
-  const expiresAt = accessMetadata.expiresAt ?? (typeof expiry === "number" && Number.isFinite(expiry) && expiry > 0 ? expiry : void 0);
-  return {
-    accessToken,
-    ...refreshToken ? { refreshToken } : {},
-    ...chatgptAccountId ? { chatgptAccountId } : {},
-    accountEmail: idMetadata.accountEmail ?? accessMetadata.accountEmail ?? displayString(source.accountEmail, 254),
-    planType: idMetadata.planType ?? accessMetadata.planType ?? displayString(source.planType, 40),
-    expiresAt
-  };
 }
 
 // src/utils/liveChartMarkets.ts
@@ -3153,7 +3096,8 @@ async function* readServerSentEvents(body) {
 }
 
 // server/ai/byokProvider.ts
-var BYOK_REQUIRED_MESSAGE = "Connect a valid provider key in Settings \u2192 API Keys / Codex OAuth.";
+var BYOK_REQUIRED_MESSAGE = "Connect a valid provider key in Settings \u2192 API Keys (BYOK).";
+var TALLYNX_USER_AGENT = "tallynx-desk/5.7.0";
 function isGoogleConnection(connection) {
   return connection.provider === "platform" || connection.provider === "google";
 }
@@ -3168,10 +3112,9 @@ function readPersonalAiConnection(req) {
   if (!provider || provider === "platform") return null;
   const key = normalizeHeaderSecret(req.get(AI_HEADERS.key));
   if (!key) return null;
-  const account = provider === "codex_oauth" && !isOpenAiApiKey(key) ? decodeCodexJwtMetadata(key).chatgptAccountId ?? normalizeCodexAccountId(req.get(AI_HEADERS.account)) : void 0;
   const model = normalizeAiModel(provider, req.get(AI_HEADERS.model)) ?? AI_MODEL_CATALOG[provider][0];
-  if (!isByokKeyFormat(provider, key, account) || model === key.toLowerCase()) return null;
-  return { provider, key, model, ...account ? { chatgptAccountId: account } : {} };
+  if (!isByokKeyFormat(provider, key) || model === key.toLowerCase()) return null;
+  return { provider, key, model };
 }
 function createDeskAiAccessResolver(deps) {
   async function resolveDeskAiAccess2(req, capability) {
@@ -3224,7 +3167,7 @@ function createGoogleAiClient(key, apiVersion, fetcher) {
       ...apiVersion ? { apiVersion } : {},
       timeout: 25e3,
       ...fetcher ? { fetch: fetcher } : {},
-      headers: { "User-Agent": "aistudio-build" }
+      headers: { "User-Agent": TALLYNX_USER_AGENT }
     }
   });
 }
@@ -3249,26 +3192,20 @@ function assertCompleteGoogleReply(finishReason) {
     throw new AiUpstreamError(502);
   }
 }
-var CODEX_ORIGINATOR = "codex_cli_rs";
-var CODEX_API = "https://chatgpt.com/backend-api";
 var OPENAI_API = "https://api.openai.com/v1";
 var OPENROUTER_API = "https://openrouter.ai/api/v1";
-function usesCodexBackend(connection) {
-  return connection.provider === "codex_oauth" && !isOpenAiApiKey(connection.key);
+function usesOpenAiResponsesApi(connection) {
+  return connection.provider === "codex_oauth";
 }
 function textProviderHeaders(connection) {
-  const headers = { Authorization: `Bearer ${connection.key}` };
-  if (usesCodexBackend(connection)) {
-    headers.originator = CODEX_ORIGINATOR;
-    headers["User-Agent"] = `${CODEX_ORIGINATOR}/0.1.0`;
-    headers.Accept = "application/json";
-    if (connection.chatgptAccountId) headers["chatgpt-account-id"] = connection.chatgptAccountId;
-  }
-  return headers;
+  return {
+    Authorization: `Bearer ${connection.key}`,
+    "User-Agent": TALLYNX_USER_AGENT
+  };
 }
 async function verifyPersonalAiConnection(connection, fetcher = fetch) {
-  const url = connection.provider === "google" ? "https://generativelanguage.googleapis.com/v1beta/models" : connection.provider === "openrouter" ? `${OPENROUTER_API}/key` : usesCodexBackend(connection) ? `${CODEX_API}/wham/usage` : `${OPENAI_API}/models`;
-  const headers = connection.provider === "google" ? { "x-goog-api-key": connection.key } : textProviderHeaders(connection);
+  const url = connection.provider === "google" ? "https://generativelanguage.googleapis.com/v1beta/models" : connection.provider === "openrouter" ? `${OPENROUTER_API}/key` : `${OPENAI_API}/models`;
+  const headers = connection.provider === "google" ? { "x-goog-api-key": connection.key, "User-Agent": TALLYNX_USER_AGENT } : textProviderHeaders(connection);
   const response = await fetcher(url, { headers, redirect: "error", signal: AbortSignal.timeout(8e3) });
   if (connection.provider === "google" && response.status === 400) {
     const error = await response.text();
@@ -3278,9 +3215,9 @@ async function verifyPersonalAiConnection(connection, fetcher = fetch) {
   }
   return response.status;
 }
-function textFromResponse(payload, codex) {
+function textFromResponse(payload, responsesApi) {
   const value = asRecord(payload);
-  if (codex) {
+  if (responsesApi) {
     if (typeof value?.output_text === "string") return value.output_text;
     const output = Array.isArray(value?.output) ? value.output : [];
     return output.map((item) => {
@@ -3322,7 +3259,7 @@ function firstChoice(value) {
 var MAX_PROVIDER_TEXT = 256e3;
 async function readProviderStream(response, connection, onText) {
   if (!response.body) throw new AiUpstreamError(502);
-  const codex = usesCodexBackend(connection);
+  const responsesApi = usesOpenAiResponsesApi(connection);
   let model = connection.model;
   let reply = "";
   let finished = false;
@@ -3334,38 +3271,37 @@ async function readProviderStream(response, connection, onText) {
   }
   for await (const { data } of readServerSentEvents(response.body)) {
     if (data === "[DONE]") {
-      if (!codex) finished = true;
+      if (!responsesApi) finished = true;
       break;
     }
     const value = parseProviderPayload(data);
     assertProviderSuccess(value);
     const choice = firstChoice(value);
-    const codexResponse = asRecord(value.response);
-    model = normalizeAiModel(connection.provider, codex ? codexResponse?.model : value.model) ?? model;
-    const delta = codex ? value.type === "response.output_text.delta" ? value.delta : void 0 : asRecord(choice?.delta)?.content;
+    const openAiResponse = asRecord(value.response);
+    model = normalizeAiModel(connection.provider, responsesApi ? openAiResponse?.model : value.model) ?? model;
+    const delta = responsesApi ? value.type === "response.output_text.delta" ? value.delta : void 0 : asRecord(choice?.delta)?.content;
     if (typeof delta === "string") append(delta);
-    if (codex && value.type === "response.output_item.done") {
+    if (responsesApi && value.type === "response.output_item.done") {
       outputItems += textFromResponse({ output: [value.item] }, true);
       if (outputItems.length > MAX_PROVIDER_TEXT) throw new AiUpstreamError(502);
     }
-    if (codex && value.type === "response.completed") {
-      if (!reply.trim()) append(textFromResponse(codexResponse, true) || outputItems);
+    if (responsesApi && value.type === "response.completed") {
+      if (!reply.trim()) append(textFromResponse(openAiResponse, true) || outputItems);
       finished = true;
       break;
     }
-    if (!codex && choice?.finish_reason === "stop") finished = true;
+    if (!responsesApi && choice?.finish_reason === "stop") finished = true;
   }
   if (!finished || !reply.trim()) throw new AiUpstreamError(502);
   return { reply, model };
 }
 async function requestTextProvider(connection, input, signal, schema, stream, fetcher = fetch) {
-  const codex = usesCodexBackend(connection);
-  const openrouter = connection.provider === "openrouter";
-  const url = codex ? `${CODEX_API}/codex/responses` : `${openrouter ? OPENROUTER_API : OPENAI_API}/chat/completions`;
+  const responsesApi = usesOpenAiResponsesApi(connection);
+  const url = responsesApi ? `${OPENAI_API}/responses` : `${OPENROUTER_API}/chat/completions`;
   const history = input.history ?? [];
   const prompt = { role: "user", content: input.prompt };
   const format = schema ? { name: "risk_supervision", schema, strict: true } : void 0;
-  const request = codex ? {
+  const request = responsesApi ? {
     model: connection.model,
     instructions: input.system,
     input: [...history, prompt].map((message) => ({
@@ -3373,14 +3309,15 @@ async function requestTextProvider(connection, input, signal, schema, stream, fe
       role: message.role,
       content: [{ type: message.role === "assistant" ? "output_text" : "input_text", text: message.content }]
     })),
-    stream: true,
+    stream: Boolean(stream),
     store: false,
+    max_output_tokens: 8e3,
     ...format ? { text: { format: { type: "json_schema", ...format } } } : {}
   } : {
     model: connection.model,
     messages: [{ role: "system", content: input.system }, ...history, prompt],
     stream: Boolean(stream),
-    ...openrouter ? { max_tokens: 8e3 } : { max_completion_tokens: 8e3, store: false },
+    max_tokens: 8e3,
     ...format ? { response_format: { type: "json_schema", json_schema: format } } : {}
   };
   const response = await fetcher(url, {
@@ -3388,7 +3325,7 @@ async function requestTextProvider(connection, input, signal, schema, stream, fe
     headers: {
       ...textProviderHeaders(connection),
       "Content-Type": "application/json",
-      Accept: codex || stream ? "text/event-stream, application/json" : "application/json"
+      Accept: stream ? "text/event-stream, application/json" : "application/json"
     },
     body: JSON.stringify(request),
     redirect: "error",
@@ -3401,7 +3338,7 @@ async function requestTextProvider(connection, input, signal, schema, stream, fe
   if (isEventStream(response)) return readProviderStream(response, connection, stream?.onText);
   const value = parseProviderPayload(await response.text());
   assertProviderSuccess(value);
-  const reply = textFromResponse(value, codex);
+  const reply = textFromResponse(value, responsesApi);
   if (!reply.trim() || reply.length > MAX_PROVIDER_TEXT) throw new AiUpstreamError(502);
   stream?.onText(reply);
   return { reply, model: normalizeAiModel(connection.provider, value.model) ?? connection.model };
@@ -3608,32 +3545,10 @@ function createRiskSuperviseRouter(deps) {
 }
 
 // server/ai/byokRouter.ts
-import { createHash as createHash4, randomBytes as randomBytes4, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import express3 from "express";
-var CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
-var AUTH_ORIGIN = "https://auth.openai.com";
-var OAUTH_WINDOW_MS = 10 * 6e4;
-function digest(value) {
-  return createHash4("sha256").update(value).digest("base64url");
-}
-function oauthState(verifier, expiresAt, clientId, redirectUri) {
-  return `${expiresAt}.${digest(JSON.stringify(["codex-state", verifier, expiresAt, clientId, redirectUri]))}`;
-}
-function resolveRedirectUri(value) {
-  try {
-    const url = new URL(value);
-    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback) || url.username || url.password || url.hash || url.search) return null;
-    return value;
-  } catch {
-    return null;
-  }
-}
 function createByokRouter(deps) {
   const router = express3.Router();
   const fetcher = deps.fetcher ?? fetch;
-  const clientId = deps.env?.OPENAI_CODEX_OAUTH_CLIENT_ID?.trim() || CODEX_CLIENT_ID;
-  const redirectUri = resolveRedirectUri(deps.env?.OPENAI_CODEX_OAUTH_REDIRECT_URI?.trim() || CODEX_CALLBACK_URI);
   const limited = (name, maxRequests, handler) => async (req, res, next) => {
     res.set("Cache-Control", "no-store");
     try {
@@ -3668,111 +3583,6 @@ function createByokRouter(deps) {
       }
     });
   }));
-  router.post("/ai/codex-oauth/start", limited("codex-start", 20, (_req, res) => {
-    if (!redirectUri) {
-      res.status(503).json({ ok: false, code: "OAUTH_CONFIGURATION", error: "The Codex redirect URI is unavailable." });
-      return;
-    }
-    const verifier = randomBytes4(32).toString("base64url");
-    const expiresAt = Date.now() + OAUTH_WINDOW_MS;
-    const state = oauthState(verifier, expiresAt, clientId, redirectUri);
-    const query = new URLSearchParams({
-      client_id: clientId,
-      response_type: "code",
-      redirect_uri: redirectUri,
-      scope: "openid profile email offline_access",
-      code_challenge: digest(verifier),
-      code_challenge_method: "S256",
-      state,
-      id_token_add_organizations: "true",
-      codex_cli_simplified_flow: "true",
-      originator: CODEX_ORIGINATOR
-    });
-    res.json({ ok: true, authorizationUrl: `${AUTH_ORIGIN}/oauth/authorize?${query}`, verifier, state, redirectUri, expiresAt });
-  }));
-  async function tokenRequest(params, previous) {
-    const response = await fetcher(`${AUTH_ORIGIN}/oauth/token`, {
-      method: "POST",
-      headers: {
-        "Content-Type": previous ? "application/json" : "application/x-www-form-urlencoded",
-        Accept: "application/json",
-        "User-Agent": `${CODEX_ORIGINATOR}/0.1.0`
-      },
-      body: previous ? JSON.stringify(params) : new URLSearchParams(params).toString(),
-      redirect: "error",
-      signal: AbortSignal.timeout(12e3)
-    });
-    if (!response.ok) {
-      let detail;
-      try {
-        const errPayload = asRecord(await response.json());
-        const rawErr = typeof errPayload?.error === "string" ? errPayload.error : typeof asRecord(errPayload?.error)?.code === "string" ? String(asRecord(errPayload?.error)?.code) : void 0;
-        if (rawErr && /^[a-zA-Z0-9._-]{1,64}$/.test(rawErr)) detail = rawErr;
-      } catch {
-      }
-      return { status: response.status, detail };
-    }
-    const data = asRecord(await response.json());
-    const seconds = Number(data?.expires_in);
-    const credential = readCodexOauthCredential({
-      ...data,
-      account_id: data?.account_id ?? previous?.accountId,
-      refresh_token: normalizeHeaderSecret(data?.refresh_token) ?? previous?.token,
-      expiresAt: Number.isFinite(seconds) && seconds > 0 && seconds <= 31536e3 ? Date.now() + seconds * 1e3 : void 0
-    });
-    return { status: response.status, credential, detail: credential ? void 0 : "invalid_token_payload" };
-  }
-  router.post("/ai/codex-oauth/exchange", limited("codex-exchange", 25, async (req, res) => {
-    const code = normalizeHeaderSecret(req.get(AI_HEADERS.oauthCode), 2048);
-    const verifier = req.get(AI_HEADERS.oauthVerifier);
-    const state = req.get(AI_HEADERS.oauthState);
-    const timestamp = state?.match(/^(\d{13})\.[a-zA-Z0-9_-]{43}$/)?.[1];
-    const expiry = Number(timestamp);
-    const now = Date.now();
-    const CLOCK_SKEW_MS = 6e4;
-    if (!redirectUri || !code || !verifier || !/^[a-zA-Z0-9_-]{43}$/.test(verifier) || !state || !timestamp || expiry <= now || expiry > now + OAUTH_WINDOW_MS + CLOCK_SKEW_MS || !timingSafeEqual3(Buffer.from(state), Buffer.from(oauthState(verifier, expiry, clientId, redirectUri)))) {
-      res.status(400).json({ ok: false, code: "INVALID_OAUTH_CALLBACK", error: "Start a new Codex sign-in and paste its callback or code." });
-      return;
-    }
-    const result = await tokenRequest({
-      client_id: clientId,
-      grant_type: "authorization_code",
-      redirect_uri: redirectUri,
-      code,
-      code_verifier: verifier
-    });
-    if (!result.credential) {
-      res.status(result.status === 429 ? 429 : result.status >= 400 && result.status < 500 ? 400 : 502).json({
-        ok: false,
-        code: "OAUTH_EXCHANGE_FAILED",
-        detail: result.detail ?? `http_${result.status}`,
-        error: "Codex could not exchange this code. Start a new sign-in or import ~/.codex/auth.json."
-      });
-      return;
-    }
-    res.json({ ok: true, credential: result.credential });
-  }));
-  router.post("/ai/codex-oauth/refresh", limited("codex-refresh", 60, async (req, res) => {
-    const refreshToken = normalizeHeaderSecret(req.get(AI_HEADERS.key));
-    if (!refreshToken) {
-      res.status(400).json({ ok: false, code: "INVALID_REFRESH_TOKEN", error: "Reconnect your Codex account." });
-      return;
-    }
-    const result = await tokenRequest({ client_id: clientId, grant_type: "refresh_token", refresh_token: refreshToken }, {
-      token: refreshToken,
-      accountId: normalizeCodexAccountId(req.get(AI_HEADERS.account))
-    });
-    if (!result.credential) {
-      const rejected = [400, 401, 403].includes(result.status);
-      res.status(rejected ? 403 : result.status === 429 ? 429 : 502).json({
-        ok: false,
-        code: rejected ? "BYOK_REQUIRED" : result.status === 429 ? "RATE_LIMITED" : "PROVIDER_UNAVAILABLE",
-        error: rejected ? "Reconnect your Codex account." : "Codex is temporarily unavailable."
-      });
-      return;
-    }
-    res.json({ ok: true, credential: result.credential });
-  }));
   router.post("/ai/byok/verify", limited("byok-verify", 40, async (req, res) => {
     const connection = readPersonalAiConnection(req);
     const dataKey = buildDatabentoRequestHeaders(req.get(AI_HEADERS.databento))[AI_HEADERS.databento];
@@ -3795,14 +3605,14 @@ function createByokRouter(deps) {
       status = response.status;
       await response.body?.cancel();
     } else if (checkTwelveData && twelveKey) {
-      const response = await fetcher(
-        `https://api.twelvedata.com/api_usage?apikey=${encodeURIComponent(twelveKey)}`,
-        {
-          headers: { Accept: "application/json" },
-          signal: AbortSignal.timeout(8e3),
-          redirect: "error"
-        }
-      );
+      const response = await fetcher("https://api.twelvedata.com/api_usage", {
+        headers: {
+          Accept: "application/json",
+          Authorization: `apikey ${twelveKey}`
+        },
+        signal: AbortSignal.timeout(8e3),
+        redirect: "error"
+      });
       status = response.status;
       if (response.ok) {
         const body = asRecord(await response.json().catch(() => null));
@@ -4145,7 +3955,7 @@ var TIMEFRAME_CONFIG = {
 };
 var DATABENTO_NOTES = {
   public: "Strict Real-Tick Mode: Yahoo Finance GC=F fallback is disabled. Add your personal Databento API key (GLBX.MDP3) to load official COMEX gold futures bars.",
-  used: "GC bars are loaded from your official Databento GLBX.MDP3 feed paired with live Swissquote XAU/USD institutional BBO.",
+  used: "GC bars are loaded from your official Databento GLBX.MDP3 feed paired with Public Reference BBO (Swissquote) for XAU/USD.",
   "invalid-key": "The Databento key format is invalid. Provide a valid Databento API key to load official GLBX.MDP3 bars.",
   "access-denied": "Databento denied access to GLBX.MDP3 GC history. Verify your Databento key and CME Globex entitlement.",
   empty: "Databento returned no usable GC bars for the requested timeframe window.",
@@ -4335,8 +4145,8 @@ function createComexBridgeRouter({ fetchLiveSpotQuote }) {
           ok: false,
           strictRealTick: true,
           databentoStatus: "used",
-          databentoNote: "Official Swissquote XAU/USD spot quote is temporarily unavailable.",
-          error: "Official Swissquote XAU/USD spot quote is temporarily unavailable."
+          databentoNote: "Public Reference BBO (Swissquote) XAU/USD spot quote is temporarily unavailable.",
+          error: "Public Reference BBO (Swissquote) XAU/USD spot quote is temporarily unavailable."
         });
         return;
       }
@@ -4350,7 +4160,7 @@ function createComexBridgeRouter({ fetchLiveSpotQuote }) {
         databentoUsed: true,
         databentoStatus: "used",
         databentoNote: DATABENTO_NOTES.used,
-        dataSource: "Databento GLBX.MDP3 (BYOK) + Swissquote XAU/USD BBO"
+        dataSource: "Databento GLBX.MDP3 (BYOK) + Public Reference BBO (Swissquote)"
       }));
     } catch {
       res.status(422).json({
@@ -5154,7 +4964,7 @@ function getGodtierCommandKeyboard(options = {}) {
   ]);
   rows.push([
     { text: lang === "th" ? "\u{1F6E1}\uFE0F \u0E1E\u0E37\u0E49\u0E19\u0E17\u0E35\u0E48 DD" : "\u{1F6E1}\uFE0F DD Headroom", callback_data: "btn:dd" },
-    { text: lang === "th" ? "\u26A1 \u0E04\u0E33\u0E19\u0E27\u0E13\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07" : "\u26A1 Max Safe Lot", callback_data: "btn:calc_lot:XAUUSD" }
+    { text: lang === "th" ? "\u26A1 \u0E04\u0E33\u0E19\u0E27\u0E13\u0E04\u0E27\u0E32\u0E21\u0E40\u0E2A\u0E35\u0E48\u0E22\u0E07" : "\u26A1 Position Risk Math", callback_data: "btn:calc_lot:XAUUSD" }
   ]);
   rows.push([
     { text: lang === "th" ? "\u{1F4F0} \u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07 Blackout" : "\u{1F4F0} News Blackout", callback_data: "btn:news" },
@@ -5884,11 +5694,19 @@ function createTelegramAlertsService(options = {}) {
     }
     return null;
   }
+  async function deleteSnapshot(chatId) {
+    const key = `tallynx:tg:snap:${hashKey(chatId)}`;
+    localSnapshots.delete(key);
+    if (hasRedis) {
+      await redisDel(key);
+    }
+  }
   async function deleteOfficialPairing(uid) {
     const existing = await loadOfficialPairingByUid(uid);
     pairingsByUid.delete(uid);
     if (existing) {
       uidByChatId.delete(existing.chatId);
+      await deleteSnapshot(existing.chatId);
     }
     if (hasRedis) {
       await Promise.all([
@@ -5897,6 +5715,17 @@ function createTelegramAlertsService(options = {}) {
         redisSetMemberOp("srem", "tallynx:tg:pair:briefing_uids", uid)
       ]);
     }
+    return { unlinked: Boolean(existing), snapshotCleared: Boolean(existing) };
+  }
+  async function purgeUserData(uid) {
+    const result = await deleteOfficialPairing(uid);
+    const prefix = `${uid}:`;
+    for (const key of watchdogLastSent.keys()) {
+      if (key.startsWith(prefix)) {
+        watchdogLastSent.delete(key);
+      }
+    }
+    return result;
   }
   async function listMorningBriefingSubscribers() {
     const uidSet = /* @__PURE__ */ new Set();
@@ -6647,7 +6476,7 @@ ${escapeTelegramHtml(aiReply.trim().slice(0, 2800))}
     }
     void handleWebhook(req, res, botId);
   });
-  return { router, notifyLiveBridgePush };
+  return { router, notifyLiveBridgePush, purgeUserData };
 }
 
 // server/ai/platformPrivilege.ts
@@ -7472,7 +7301,27 @@ function saveLiveBridgeFeed(apiKey, entry) {
   try {
     const disk = readLiveBridgeStoreFromDisk();
     disk[keyHash] = entry;
-    fs.writeFileSync(LIVE_BRIDGE_STORE_PATH, JSON.stringify(disk), "utf8");
+    fs.writeFileSync(LIVE_BRIDGE_STORE_PATH, JSON.stringify(disk), { encoding: "utf8", mode: 384 });
+  } catch {
+  }
+}
+function deleteLiveBridgeFeedsByKeyHashes(keyHashes) {
+  if (keyHashes.length === 0) return;
+  for (const keyHash of keyHashes) {
+    liveBridgeMemoryStore.delete(keyHash);
+  }
+  try {
+    const disk = readLiveBridgeStoreFromDisk();
+    let changed = false;
+    for (const keyHash of keyHashes) {
+      if (Object.hasOwn(disk, keyHash)) {
+        delete disk[keyHash];
+        changed = true;
+      }
+    }
+    if (changed) {
+      fs.writeFileSync(LIVE_BRIDGE_STORE_PATH, JSON.stringify(disk), { encoding: "utf8", mode: 384 });
+    }
   } catch {
   }
 }
@@ -7570,7 +7419,7 @@ async function probeSinglePropFirm(firm, forceRefresh = false) {
     checkedAtIso: (/* @__PURE__ */ new Date()).toISOString()
   };
   propRulesProbeCache.set(firm.id, {
-    expiresAt: Date.now() + 60 * 1e3,
+    expiresAt: Date.now() + 18e5,
     data: result
   });
   return result;
@@ -7753,7 +7602,7 @@ function createApp() {
           spreadPips: calculateSpreadPips(symbol, prof.bid, prof.ask),
           volume: 0,
           tsMs,
-          source: "Swissquote Institutional BBO",
+          source: "Public Reference BBO (Swissquote)",
           sourceKind: "SWISSQUOTE_BBO",
           latencyMs: Math.max(0, nowMs - startedAt)
         };
@@ -7836,9 +7685,12 @@ function createApp() {
       const startedAt = Date.now();
       const tdSymbol = toTwelveDataSymbol(symbol);
       const url = new URL("https://api.twelvedata.com/quote");
-      url.search = new URLSearchParams({ symbol: tdSymbol, apikey: apiKey }).toString();
+      url.search = new URLSearchParams({ symbol: tdSymbol }).toString();
       const resp = await fetch(url, {
-        headers: { Accept: "application/json" },
+        headers: {
+          Accept: "application/json",
+          Authorization: `apikey ${apiKey}`
+        },
         signal: AbortSignal.timeout(5e3),
         cache: "no-store",
         redirect: "error"
@@ -7877,11 +7729,13 @@ function createApp() {
       url.search = new URLSearchParams({
         symbol: tdSymbol,
         interval,
-        outputsize: "120",
-        apikey: apiKey
+        outputsize: "120"
       }).toString();
       const resp = await fetch(url, {
-        headers: { Accept: "application/json" },
+        headers: {
+          Accept: "application/json",
+          Authorization: `apikey ${apiKey}`
+        },
         signal: AbortSignal.timeout(8e3),
         cache: "no-store",
         redirect: "error"
@@ -8884,7 +8738,7 @@ Trader question: ${question}`,
         summary: summary || blueprint.executionPlaybook || `${blueprint.primarySymbol} MT5 Verified Setup`,
         priceUsd,
         sellerUid: caller.uid,
-        sellerName: String(body.sellerName || caller.email.split("@")[0] || "Verified Trader").slice(0, 48),
+        sellerName: String(body.sellerName || caller.displayName?.trim() || `trader_${caller.uid.slice(0, 6)}`).slice(0, 48),
         verificationChannel,
         brokerName,
         brokerServer: brokerServer || brokerName,
@@ -9782,9 +9636,9 @@ ${safeChart}` : ""}${SAFE_HARBOR_REMINDER}`;
       return;
     }
     const email = caller.email?.trim() || void 0;
-    const displayName = caller.displayName?.trim() || (email ? email.split("@")[0] : void 0);
-    const rawBase = (email ? email.split("@")[0] : displayName || `trader_${caller.uid.slice(0, 8)}`).normalize("NFKC").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
-    const handle = `@${rawBase || `trader_${caller.uid.slice(0, 8)}`}`;
+    const displayName = caller.displayName?.trim() || void 0;
+    const rawBase = (displayName || `trader_${caller.uid.slice(0, 6)}`).normalize("NFKC").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
+    const handle = `@${rawBase || `trader_${caller.uid.slice(0, 6)}`}`;
     const expSec = Math.floor(Date.now() / 1e3) + 300;
     const ssoToken = signSsoPayload({
       handle,
@@ -9962,11 +9816,45 @@ ${safeChart}` : ""}${SAFE_HARBOR_REMINDER}`;
       probes
     });
   });
+  app2.delete("/api/account/erase", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const caller = await verifyFirebaseBearerToken(req.headers.authorization, false);
+    if (!caller) {
+      res.status(401).json({ ok: false, code: "AUTH_REQUIRED", error: "Verified Firebase Bearer token required." });
+      return;
+    }
+    const telegramPurge = await telegramAlertsService.purgeUserData(caller.uid);
+    const ownedKeyHashes = [];
+    for (const [keyHash, ownerUid] of bridgeKeyOwners.entries()) {
+      if (ownerUid === caller.uid) {
+        ownedKeyHashes.push(keyHash);
+        bridgeKeyOwners.delete(keyHash);
+      }
+    }
+    deleteLiveBridgeFeedsByKeyHashes(ownedKeyHashes);
+    const mallPrefix = `${caller.uid}:`;
+    let mallSnapshotsRemoved = 0;
+    for (const key of connectedMallSnapshots.keys()) {
+      if (key.startsWith(mallPrefix)) {
+        connectedMallSnapshots.delete(key);
+        mallSnapshotsRemoved += 1;
+      }
+    }
+    res.json({
+      ok: true,
+      erasedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      erased: {
+        telegramUnlinked: telegramPurge.unlinked,
+        telegramSnapshotCleared: telegramPurge.snapshotCleared,
+        bridgeKeysRemoved: ownedKeyHashes.length,
+        mallSnapshotsRemoved
+      }
+    });
+  });
   app2.use("/api", createByokRouter({
     resolvePlatformAiPrivilege: resolveCallerPlatformAiPrivilege,
     isPlatformConfigured: () => Boolean(getPlatformGeminiKey()),
-    checkDistributedRateLimit,
-    env: process.env
+    checkDistributedRateLimit
   }));
   app2.use("/api", createRiskSuperviseRouter({ resolveDeskAiAccess, checkDistributedRateLimit }));
   app2.use("/api", createComexBridgeRouter({ fetchLiveSpotQuote }));

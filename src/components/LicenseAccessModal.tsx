@@ -16,6 +16,7 @@ import {
 } from '../utils/ghrRules';
 import { deskText } from '../utils/deskI18n';
 import type { DeskLanguage } from '../utils/deskI18n';
+import type { LegalTabId } from './LegalCenterModal';
 
 interface LicenseAccessModalProps {
   lang?: DeskLanguage;
@@ -30,6 +31,7 @@ interface LicenseAccessModalProps {
   onGoogleLogout: () => Promise<void>;
   onEntitlementUpdated: (next: EntitlementRecord) => void;
   onNotify: (msg: string) => void;
+  onOpenLegal?: (tab: LegalTabId) => void;
 }
 
 const LICENSE_ERROR_LABELS = new Map([
@@ -74,6 +76,7 @@ export const LicenseAccessModal: React.FC<LicenseAccessModalProps> = ({
   onGoogleLogout,
   onEntitlementUpdated,
   onNotify,
+  onOpenLegal,
 }) => {
   const t = (english: string, thai: string) => deskText(lang, english, thai);
   const isAdmin = isAdminUser(currentUser, entitlement, isClaimAdmin);
@@ -359,8 +362,53 @@ export const LicenseAccessModal: React.FC<LicenseAccessModalProps> = ({
             </div>
           </section>
 
-          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-            {t('Non-custodial software for risk analysis, statistical modeling and trade journaling.', 'ซอฟต์แวร์วิเคราะห์ความเสี่ยง จำลองเชิงสถิติ และบันทึกผลเทรด โดยผู้ใช้เก็บรักษาเงินทุนด้วยตนเอง')}
+          <div
+            style={{
+              fontSize: '11px',
+              lineHeight: 1.55,
+              color: 'var(--text-muted)',
+              paddingTop: '8px',
+              borderTop: '1px solid var(--border-color)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px',
+            }}
+          >
+            <div>
+              {t(
+                'Non-custodial software for risk analysis, statistical modeling, and trade journaling. Not financial advice.',
+                'ซอฟต์แวร์วิเคราะห์ความเสี่ยง จำลองเชิงสถิติ และบันทึกผลเทรดแบบ Non-Custodial ไม่ใช่คำแนะนำการลงทุน'
+              )}
+            </div>
+            <div>
+              {t(
+                'Billing, license support & 14-day refund inquiries for unused/defective entitlements: support@tallynx.com · Legal: legal@tallynx.com.',
+                'สอบถามการชำระเงิน คีย์สิทธิ์ใช้งาน และการขอคืนเงินภายใน 14 วัน (กรณีสิทธิ์ยังไม่ได้ใช้งานหรือมีข้อบกพร่อง): support@tallynx.com · กฎหมาย: legal@tallynx.com'
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span>{t('Governed by TallyNX:', 'อยู่ภายใต้ข้อกำหนดของ TallyNX:')}</span>
+              {onOpenLegal ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn xs"
+                    onClick={() => onOpenLegal('terms')}
+                  >
+                    {t('Terms of Service', 'ข้อกำหนดการใช้งาน')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn xs"
+                    onClick={() => onOpenLegal('privacy')}
+                  >
+                    {t('Privacy Policy (PDPA/GDPR)', 'นโยบายความเป็นส่วนตัว (PDPA/GDPR)')}
+                  </button>
+                </>
+              ) : (
+                <span>{t('Terms of Service & Privacy Policy (PDPA/GDPR)', 'ข้อกำหนดการใช้งานและนโยบายความเป็นส่วนตัว (PDPA/GDPR)')}</span>
+              )}
+            </div>
           </div>
         </div>
       )}

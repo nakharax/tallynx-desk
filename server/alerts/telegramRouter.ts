@@ -65,6 +65,7 @@ export interface LiveBridgePushWatchdogInput {
 export interface TelegramAlertsService {
   router: express.Router;
   notifyLiveBridgePush: (params: LiveBridgePushWatchdogInput) => Promise<{ sent: boolean; reason?: string }>;
+  purgeUserData: (uid: string) => Promise<{ unlinked: boolean; snapshotCleared: boolean }>;
 }
 
 interface TelegramSendResult {
@@ -528,11 +529,20 @@ export function createTelegramAlertsService(options: TelegramRouterOptions = {})
     return null;
   }
 
-  async function deleteOfficialPairing(uid: string): Promise<void> {
+  async function deleteSnapshot(chatId: string): Promise<void> {
+    const key = `tallynx:tg:snap:${hashKey(chatId)}`;
+    localSnapshots.delete(key);
+    if (hasRedis) {
+      await redisDel(key);
+    }
+  }
+
+  async function deleteOfficialPairing(uid: string): Promise<{ unlinked: boolean; snapshotCleared: boolean }> {
     const existing = await loadOfficialPairingByUid(uid);
     pairingsByUid.delete(uid);
     if (existing) {
       uidByChatId.delete(existing.chatId);
+      await deleteSnapshot(existing.chatId);
     }
     if (hasRedis) {
       await Promise.all([
@@ -541,6 +551,18 @@ export function createTelegramAlertsService(options: TelegramRouterOptions = {})
         redisSetMemberOp('srem', 'tallynx:tg:pair:briefing_uids', uid),
       ]);
     }
+    return { unlinked: Boolean(existing), snapshotCleared: Boolean(existing) };
+  }
+
+  async function purgeUserData(uid: string): Promise<{ unlinked: boolean; snapshotCleared: boolean }> {
+    const result = await deleteOfficialPairing(uid);
+    const prefix = `${uid}:`;
+    for (const key of watchdogLastSent.keys()) {
+      if (key.startsWith(prefix)) {
+        watchdogLastSent.delete(key);
+      }
+    }
+    return result;
   }
 
   async function listMorningBriefingSubscribers(): Promise<OfficialPairingRecord[]> {
@@ -1414,7 +1436,7 @@ export function createTelegramAlertsService(options: TelegramRouterOptions = {})
     void handleWebhook(req, res, botId);
   });
 
-  return { router, notifyLiveBridgePush };
+  return { router, notifyLiveBridgePush, purgeUserData };
 }
 
 export function createTelegramAlertsRouter(options: TelegramRouterOptions = {}): express.Router {
