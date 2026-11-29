@@ -27,8 +27,33 @@ import {
 export type BrowserNotificationPermission = NotificationPermission | 'unsupported';
 export type GodtierCardKind = 'status' | 'briefing' | 'dd' | 'news' | 'quickrisk';
 
+export interface OfficialTelegramPairingStatus {
+  loading: boolean;
+  officialBotConfigured: boolean;
+  botUsername: string;
+  linked: boolean;
+  chatIdMasked: string | null;
+  morningBriefingEnabled: boolean;
+  liveBridgeAlertsEnabled: boolean;
+  pendingDeepLink?: string | null;
+  pendingExpiresAt?: string | null;
+}
+
+const DEFAULT_PAIRING_STATUS: OfficialTelegramPairingStatus = {
+  loading: true,
+  officialBotConfigured: false,
+  botUsername: 'TallyNXRiskBot',
+  linked: false,
+  chatIdMasked: null,
+  morningBriefingEnabled: false,
+  liveBridgeAlertsEnabled: false,
+  pendingDeepLink: null,
+  pendingExpiresAt: null,
+};
+
 export interface UseDeskAlertsInput {
   uid: string | null;
+  onGetIdToken?: () => Promise<string | null>;
   lang: DeskLanguage;
   accountName: string;
   portId: string;
@@ -51,10 +76,19 @@ export interface UseDeskAlertsInput {
 }
 
 export interface DeskAlertsController {
+  isSignedIn: boolean;
   config: TelegramAlertConfig;
   snapshot: TelegramDeskSnapshot;
   browserPermission: BrowserNotificationPermission;
   deliveryLog: AlertDeliveryRecord[];
+  pairingStatus: OfficialTelegramPairingStatus;
+  refreshPairingStatus: () => Promise<OfficialTelegramPairingStatus>;
+  startOfficialPairing: () => Promise<{ ok: boolean; deepLink?: string; botUsername?: string; expiresAt?: string; error?: string }>;
+  updatePairingPrefs: (patch: {
+    morningBriefingEnabled?: boolean;
+    liveBridgeAlertsEnabled?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  unlinkOfficialPairing: () => Promise<{ ok: boolean; error?: string }>;
   updateConfig: (patch: Partial<TelegramAlertConfig>) => boolean;
   clearTelegramCredentials: () => boolean;
   requestBrowserPermission: () => Promise<BrowserNotificationPermission>;
@@ -81,9 +115,12 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
   const config = useTelegramAlertConfig(input.uid);
   const [browserPermission, setBrowserPermission] = useState<BrowserNotificationPermission>(readBrowserPermission);
   const [deliveryLog, setDeliveryLog] = useState<AlertDeliveryRecord[]>([]);
+  const [pairingStatus, setPairingStatus] = useState<OfficialTelegramPairingStatus>(DEFAULT_PAIRING_STATUS);
   const [clockTick, setClockTick] = useState<number>(() => Date.now());
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const lastSnapshotSyncRef = useRef<number>(0);
+  const getIdTokenRef = useRef(input.onGetIdToken);
+  getIdTokenRef.current = input.onGetIdToken;
 
   const appendLog = useCallback((entry: Omit<AlertDeliveryRecord, 'id'>) => {
     setDeliveryLog((prev) => [
@@ -189,7 +226,22 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
     async (override?: { botToken: string; chatId: string }): Promise<{ ok: boolean; error?: string }> => {
       const botToken = (override?.botToken ?? config.botToken ?? '').trim();
       const chatId = (override?.chatId ?? config.chatId ?? '').trim();
-      if (!botToken || !chatId) {
+      let headers: Record<string, string>;
+      if (botToken && chatId) {
+        headers = buildTelegramRequestHeaders(botToken, chatId);
+      } else if (pairingStatus.linked && getIdTokenRef.current) {
+        const idToken = await getIdTokenRef.current().catch(() => null);
+        if (!idToken) {
+          return {
+            ok: false,
+            error: input.lang === 'th' ? 'กรุณาเข้าสู่ระบบก่อนซิงก์' : 'Sign in required to sync snapshot.',
+          };
+        }
+        headers = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        };
+      } else {
         return {
           ok: false,
           error: input.lang === 'th' ? 'กรุณากรอก Bot Token และ Chat ID ก่อนซิงก์' : 'Bot Token and Chat ID are required.',
@@ -198,7 +250,7 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
       try {
         const resp = await fetch('/api/alerts/telegram/sync-snapshot', {
           method: 'POST',
-          headers: buildTelegramRequestHeaders(botToken, chatId),
+          headers,
           body: JSON.stringify(input.snapshot),
           signal: AbortSignal.timeout(8_000),
           redirect: 'error',
@@ -214,7 +266,7 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
         return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
       }
     },
-    [config.botToken, config.chatId, input.lang, input.snapshot],
+    [config.botToken, config.chatId, input.lang, input.snapshot, pairingStatus.linked],
   );
 
   const sendTestTelegram = useCallback(
@@ -429,22 +481,221 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
     [config.botToken, input.lang],
   );
 
-  // Tick every 30s while alerts are active so approaching news windows & stale feeds are detected promptly.
+  const refreshPairingStatus = useCallback(async (): Promise<OfficialTelegramPairingStatus> => {
+    try {
+      const idToken = getIdTokenRef.current ? await getIdTokenRef.current().catch(() => null) : null;
+      const headers: Record<string, string> = {};
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      const resp = await fetch('/api/alerts/telegram/pairing-status', {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(8_000),
+        redirect: 'error',
+        cache: 'no-store',
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        officialBotConfigured?: boolean;
+        botUsername?: string;
+        linked?: boolean;
+        chatIdMasked?: string | null;
+        morningBriefingEnabled?: boolean;
+        liveBridgeAlertsEnabled?: boolean;
+      };
+      if (!resp.ok || !data.ok) {
+        const fallback: OfficialTelegramPairingStatus = { ...DEFAULT_PAIRING_STATUS, loading: false };
+        setPairingStatus(fallback);
+        return fallback;
+      }
+      const linked = Boolean(data.linked);
+      let nextState: OfficialTelegramPairingStatus = {
+        loading: false,
+        officialBotConfigured: Boolean(data.officialBotConfigured),
+        botUsername: typeof data.botUsername === 'string' && data.botUsername ? data.botUsername : 'TallyNXRiskBot',
+        linked,
+        chatIdMasked: typeof data.chatIdMasked === 'string' ? data.chatIdMasked : null,
+        morningBriefingEnabled: Boolean(data.morningBriefingEnabled),
+        liveBridgeAlertsEnabled: Boolean(data.liveBridgeAlertsEnabled),
+        pendingDeepLink: null,
+        pendingExpiresAt: null,
+      };
+      setPairingStatus((prev) => {
+        nextState = {
+          ...nextState,
+          pendingDeepLink: linked ? null : prev.pendingDeepLink,
+          pendingExpiresAt: linked ? null : prev.pendingExpiresAt,
+        };
+        return nextState;
+      });
+      return nextState;
+    } catch {
+      const fallback: OfficialTelegramPairingStatus = { ...DEFAULT_PAIRING_STATUS, loading: false };
+      setPairingStatus(fallback);
+      return fallback;
+    }
+  }, []);
+
+  const startOfficialPairing = useCallback(async (): Promise<{
+    ok: boolean;
+    deepLink?: string;
+    botUsername?: string;
+    expiresAt?: string;
+    error?: string;
+  }> => {
+    const idToken = getIdTokenRef.current ? await getIdTokenRef.current().catch(() => null) : null;
+    if (!idToken) {
+      return {
+        ok: false,
+        error: input.lang === 'th' ? 'กรุณาเข้าสู่ระบบก่อนเชื่อมต่อบอททางการ 1-Click' : 'Please sign in first to connect the Official Telegram Bot.',
+      };
+    }
+    try {
+      const resp = await fetch('/api/alerts/telegram/link-token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({}),
+        signal: AbortSignal.timeout(8_000),
+        redirect: 'error',
+        cache: 'no-store',
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        deepLink?: string;
+        botUsername?: string;
+        expiresAt?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok || !data.deepLink) {
+        return { ok: false, error: data.error || `HTTP ${resp.status}` };
+      }
+      setPairingStatus((prev) => ({
+        ...prev,
+        officialBotConfigured: true,
+        botUsername: data.botUsername || prev.botUsername,
+        pendingDeepLink: data.deepLink,
+        pendingExpiresAt: data.expiresAt ?? null,
+      }));
+      return {
+        ok: true,
+        deepLink: data.deepLink,
+        botUsername: data.botUsername,
+        expiresAt: data.expiresAt,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+    }
+  }, [input.lang]);
+
+  const updatePairingPrefs = useCallback(
+    async (patch: {
+      morningBriefingEnabled?: boolean;
+      liveBridgeAlertsEnabled?: boolean;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const idToken = getIdTokenRef.current ? await getIdTokenRef.current().catch(() => null) : null;
+      if (!idToken) {
+        return {
+          ok: false,
+          error: input.lang === 'th' ? 'กรุณาเข้าสู่ระบบก่อนอัปเดตการตั้งค่า' : 'Sign in required to update pairing preferences.',
+        };
+      }
+      try {
+        const resp = await fetch('/api/alerts/telegram/pairing-prefs', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ ...patch, lang: input.lang }),
+          signal: AbortSignal.timeout(8_000),
+          redirect: 'error',
+          cache: 'no-store',
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          morningBriefingEnabled?: boolean;
+          liveBridgeAlertsEnabled?: boolean;
+          error?: string;
+        };
+        if (!resp.ok || !data.ok) {
+          return { ok: false, error: data.error || `HTTP ${resp.status}` };
+        }
+        setPairingStatus((prev) => ({
+          ...prev,
+          morningBriefingEnabled:
+            typeof data.morningBriefingEnabled === 'boolean' ? data.morningBriefingEnabled : prev.morningBriefingEnabled,
+          liveBridgeAlertsEnabled:
+            typeof data.liveBridgeAlertsEnabled === 'boolean' ? data.liveBridgeAlertsEnabled : prev.liveBridgeAlertsEnabled,
+        }));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+      }
+    },
+    [input.lang],
+  );
+
+  const unlinkOfficialPairing = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    const idToken = getIdTokenRef.current ? await getIdTokenRef.current().catch(() => null) : null;
+    if (!idToken) {
+      return {
+        ok: false,
+        error: input.lang === 'th' ? 'กรุณาเข้าสู่ระบบก่อนยกเลิกการเชื่อมต่อ' : 'Sign in required to disconnect Official Telegram Bot.',
+      };
+    }
+    try {
+      const resp = await fetch('/api/alerts/telegram/unlink', {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+        signal: AbortSignal.timeout(8_000),
+        redirect: 'error',
+        cache: 'no-store',
+      });
+      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!resp.ok || !data.ok) {
+        return { ok: false, error: data.error || `HTTP ${resp.status}` };
+      }
+      setPairingStatus((prev) => ({
+        ...prev,
+        linked: false,
+        chatIdMasked: null,
+        morningBriefingEnabled: false,
+        liveBridgeAlertsEnabled: false,
+        pendingDeepLink: null,
+        pendingExpiresAt: null,
+      }));
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+    }
+  }, [input.lang]);
+
+  // Check Official Bot pairing status whenever the signed-in user changes.
   useEffect(() => {
-    if (!config.enabled && !config.browserEnabled) return;
+    void refreshPairingStatus();
+  }, [input.uid, refreshPairingStatus]);
+
+  // Tick every 30s while alerts or official pairing are active so approaching news windows & stale feeds are detected promptly.
+  useEffect(() => {
+    if (!config.enabled && !config.browserEnabled && !pairingStatus.linked) return;
     const timer = window.setInterval(() => {
       setClockTick(Date.now());
       setBrowserPermission(readBrowserPermission());
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [config.enabled, config.browserEnabled]);
+  }, [config.enabled, config.browserEnabled, pairingStatus.linked]);
 
-  // Periodically sync non-custodial snapshot while verified Telegram alerts are active (max 1/min).
+  // Periodically sync non-custodial snapshot while verified BYOK or Official Paired Telegram alerts are active (max 1/min).
   useEffect(() => {
-    if (!config.enabled || !config.verifiedAt || !config.botToken || !config.chatId) return;
+    const byokReady = Boolean(config.enabled && config.verifiedAt && config.botToken && config.chatId);
+    if (!byokReady && !pairingStatus.linked) return;
     if (Date.now() - lastSnapshotSyncRef.current < SNAPSHOT_SYNC_MIN_INTERVAL_MS) return;
     void syncSnapshotNow();
-  }, [clockTick, config.botToken, config.chatId, config.enabled, config.verifiedAt, syncSnapshotNow]);
+  }, [clockTick, config.botToken, config.chatId, config.enabled, config.verifiedAt, pairingStatus.linked, syncSnapshotNow]);
 
   useEffect(() => {
     const telegramReady = Boolean(config.enabled && config.botToken && config.chatId);
@@ -574,10 +825,16 @@ export function useDeskAlerts(input: UseDeskAlertsInput): DeskAlertsController {
   ]);
 
   return {
+    isSignedIn: Boolean(input.uid),
     config,
     snapshot: input.snapshot,
     browserPermission,
     deliveryLog,
+    pairingStatus,
+    refreshPairingStatus,
+    startOfficialPairing,
+    updatePairingPrefs,
+    unlinkOfficialPairing,
     updateConfig,
     clearTelegramCredentials,
     requestBrowserPermission,

@@ -18,7 +18,7 @@ import { createRiskSuperviseRouter } from './server/ai/riskSupervise.js';
 import { createByokRouter } from './server/ai/byokRouter.js';
 import { createComexBridgeRouter } from './server/market/comexBridge.js';
 import { createSiteTrafficRouter } from './server/telemetry/siteTraffic.js';
-import { createTelegramAlertsRouter } from './server/alerts/telegramRouter.js';
+import { createTelegramAlertsService } from './server/alerts/telegramRouter.js';
 import { readFirebaseLookupCaller, resolvePlatformAiPrivilege, type PrivilegeDependencies, type VerifiedAiCaller } from './server/ai/platformPrivilege.js';
 import {
   AiUpstreamError, BYOK_REQUIRED_MESSAGE, aiUpstreamStatus, assertCompleteGoogleReply, createDeskAiAccessResolver, createGoogleAiClient,
@@ -972,6 +972,34 @@ export function createApp() {
     });
   });
 
+  const telegramAlertsService = createTelegramAlertsService({
+    checkDistributedRateLimit,
+    verifyFirebaseCaller: (authHeader) => verifyFirebaseBearerToken(authHeader, false),
+    askRiskAi: async ({ question, lang, snapshot }) => {
+      const apiKey = getPlatformGeminiKey();
+      if (!apiKey) return null;
+      const ai = createGoogleAiClient(apiKey);
+      const activeAcc = snapshot?.accounts.find((a) => a.portId === snapshot.activePortId) ?? snapshot?.accounts[0];
+      const ctx = activeAcc
+        ? `Active account: ${activeAcc.accountName} | Daily DD: ${activeAcc.dailyDdPct.toFixed(2)}% / ${activeAcc.dailyDdLimitPct}% | Overall DD: ${activeAcc.overallDdPct.toFixed(2)}% / ${activeAcc.overallDdLimitPct}% | Feed: ${activeAcc.provider}`
+        : 'No portfolio snapshot synced.';
+      const systemInstruction =
+        lang === 'th'
+          ? 'คุณคือ TallyNX AI Risk Brain ผู้ช่วยด้านวินัยความเสี่ยงและกฎกองทุน Prop Firm แบบ Non-Custodial ตอบกระชับ ชัดเจน เป็นภาษาไทย ห้ามให้สัญญาณซื้อ/ขาย จุดเข้าออก หรือรับรองผลตอบแทนเด็ดขาด'
+          : 'You are TallyNX AI Risk Brain, a concise non-custodial prop-firm risk discipline assistant. Never give buy/sell trade signals, entry/exit targets, or profit guarantees.';
+      const resp = await ai.models.generateContent({
+        model: GEMINI_FLASH_LITE_31,
+        contents: `${ctx}\n\nTrader question: ${question}`,
+        config: {
+          systemInstruction,
+          maxOutputTokens: 450,
+          temperature: 0.3,
+        },
+      });
+      return resp.text?.trim() || null;
+    },
+  });
+
   app.post('/api/mt5/live-bridge/push', async (req, res) => {
     try {
       const ipRate = checkChatRateLimit(`live_bridge_push_ip:${req.ip || req.socket.remoteAddress || 'unknown'}`, Date.now(), 900);
@@ -1052,9 +1080,10 @@ export function createApp() {
       };
 
       saveLiveBridgeFeed(headerKey, entry);
+      const ownerUid = bridgeKeyOwners.get(keyHash) ?? null;
       telemetryBus.emit('bridge_push', {
         keyHash,
-        ownerUid: bridgeKeyOwners.get(keyHash) ?? null,
+        ownerUid,
         payload: {
           login: entry.meta.login,
           broker: entry.meta.broker,
@@ -1068,6 +1097,22 @@ export function createApp() {
           syncedAt,
         },
       });
+      if (ownerUid) {
+        void telegramAlertsService
+          .notifyLiveBridgePush({
+            uid: ownerUid,
+            login: entry.meta.login,
+            broker: entry.meta.broker,
+            balanceUsd: liveState.balance,
+            equityUsd: liveState.equity,
+            floatingPnlUsd: liveState.floatingPnl,
+            dailyLossUsedUsd: liveState.dailyLossUsedUsd,
+            dailyLossLimitUsd: liveState.dailyLossLimitUsd,
+            openPositionsCount: liveState.openPositions.length,
+            syncedAtIso: syncedAt,
+          })
+          .catch(() => null);
+      }
 
       // Persist to remote bridge store when configured so serverless cold starts preserve Live Bridge state
       if (DEFAULT_SOVEREIGN_MT5_BASE_URL) {
@@ -3067,32 +3112,7 @@ ${safeChart ? `\n=== Live Chart Context ===\n${safeChart}` : ''}${SAFE_HARBOR_RE
   app.use('/api', createRiskSuperviseRouter({ resolveDeskAiAccess, checkDistributedRateLimit }));
   app.use('/api', createComexBridgeRouter({ fetchLiveSpotQuote }));
   app.use('/api', createSiteTrafficRouter({ defaultSite: 'desk' }));
-  app.use('/api', createTelegramAlertsRouter({
-    checkDistributedRateLimit,
-    askRiskAi: async ({ question, lang, snapshot }) => {
-      const apiKey = getPlatformGeminiKey();
-      if (!apiKey) return null;
-      const ai = createGoogleAiClient(apiKey);
-      const activeAcc = snapshot?.accounts.find((a) => a.portId === snapshot.activePortId) ?? snapshot?.accounts[0];
-      const ctx = activeAcc
-        ? `Active account: ${activeAcc.accountName} | Daily DD: ${activeAcc.dailyDdPct.toFixed(2)}% / ${activeAcc.dailyDdLimitPct}% | Overall DD: ${activeAcc.overallDdPct.toFixed(2)}% / ${activeAcc.overallDdLimitPct}% | Feed: ${activeAcc.provider}`
-        : 'No portfolio snapshot synced.';
-      const systemInstruction =
-        lang === 'th'
-          ? 'คุณคือ TallyNX AI Risk Brain ผู้ช่วยด้านวินัยความเสี่ยงและกฎกองทุน Prop Firm แบบ Non-Custodial ตอบกระชับ ชัดเจน เป็นภาษาไทย ห้ามให้สัญญาณซื้อ/ขาย จุดเข้าออก หรือรับรองผลตอบแทนเด็ดขาด'
-          : 'You are TallyNX AI Risk Brain, a concise non-custodial prop-firm risk discipline assistant. Never give buy/sell trade signals, entry/exit targets, or profit guarantees.';
-      const resp = await ai.models.generateContent({
-        model: GEMINI_FLASH_LITE_31,
-        contents: `${ctx}\n\nTrader question: ${question}`,
-        config: {
-          systemInstruction,
-          maxOutputTokens: 450,
-          temperature: 0.3,
-        },
-      });
-      return resp.text?.trim() || null;
-    },
-  }));
+  app.use('/api', telegramAlertsService.router);
 
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ ok: false, error: 'API route not found' });

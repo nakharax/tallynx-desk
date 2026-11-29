@@ -13,6 +13,12 @@
       "includeFiles": "{firebase-applet-config.json,scripts/**}"
     }
   },
+  "crons": [
+    {
+      "path": "/api/alerts/telegram/cron-briefing",
+      "schedule": "30 0 * * 1-5"
+    }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     {

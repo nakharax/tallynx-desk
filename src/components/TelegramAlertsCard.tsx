@@ -3,6 +3,7 @@ import {
   Activity,
   Bell,
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
   Radio,
@@ -13,6 +14,8 @@ import {
   Terminal,
   Trash2,
   TriangleAlert,
+  Unlink,
+  Zap,
 } from 'lucide-react';
 import { deskText, type DeskLanguage } from '../utils/deskI18n';
 import type { DeskAlertsController, GodtierCardKind } from '../hooks/useDeskAlerts';
@@ -30,13 +33,14 @@ interface TelegramAlertsCardProps {
 
 export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, alerts }) => {
   const t = (en: string, th: string) => deskText(lang, en, th);
-  const { config, snapshot, browserPermission, deliveryLog } = alerts;
+  const { config, snapshot, browserPermission, deliveryLog, pairingStatus, isSignedIn } = alerts;
 
   const [botTokenDraft, setBotTokenDraft] = useState(config.botToken ?? '');
   const [chatIdDraft, setChatIdDraft] = useState(config.chatId ?? '');
   const [showToken, setShowToken] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; message: string } | null>(null);
+  const [pairingFeedback, setPairingFeedback] = useState<{ tone: 'ok' | 'error'; message: string } | null>(null);
 
   useEffect(() => {
     setBotTokenDraft(config.botToken ?? '');
@@ -263,8 +267,222 @@ export const TelegramAlertsCard: React.FC<TelegramAlertsCardProps> = ({ lang, al
     );
   };
 
+  const handleStartOfficialPairing = async () => {
+    setPairingFeedback(null);
+    setBusyAction('official-pair');
+    const res = await alerts.startOfficialPairing();
+    setBusyAction(null);
+    if (!res.ok || !res.deepLink) {
+      setPairingFeedback({
+        tone: 'error',
+        message: res.error || t('Could not create 1-click pairing link.', 'สร้างลิงก์เชื่อมต่อ 1-Click ไม่สำเร็จ'),
+      });
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.open(res.deepLink, '_blank', 'noopener,noreferrer');
+    }
+    setPairingFeedback({
+      tone: 'ok',
+      message: t(
+        'Opened Telegram — press Start in the bot chat, then click "Refresh Status".',
+        'เปิด Telegram แล้ว กดปุ่ม Start ในห้องแชตบอท จากนั้นกด "รีเฟรชสถานะ" ที่นี่',
+      ),
+    });
+  };
+
+  const handleRefreshPairing = async () => {
+    setPairingFeedback(null);
+    setBusyAction('official-refresh');
+    const next = await alerts.refreshPairingStatus();
+    setBusyAction(null);
+    setPairingFeedback({
+      tone: 'ok',
+      message: next.linked
+        ? t(`Paired with @${next.botUsername} (${next.chatIdMasked ?? 'linked'}).`, `เชื่อมต่อ @${next.botUsername} แล้ว (${next.chatIdMasked ?? 'สำเร็จ'})`)
+        : t('Not linked yet — press Start in Telegram using the link above, then refresh.', 'ยังไม่พบการเชื่อมต่อ — กด Start ใน Telegram ผ่านลิงก์ด้านบนแล้วลองรีเฟรชอีกครั้ง'),
+    });
+  };
+
+  const handleUpdatePairingPref = async (patch: {
+    morningBriefingEnabled?: boolean;
+    liveBridgeAlertsEnabled?: boolean;
+  }) => {
+    setPairingFeedback(null);
+    setBusyAction('official-prefs');
+    const res = await alerts.updatePairingPrefs(patch);
+    setBusyAction(null);
+    if (!res.ok) {
+      setPairingFeedback({
+        tone: 'error',
+        message: res.error || t('Failed to update 24/7 watchdog preferences.', 'อัปเดตการตั้งค่า 24/7 Watchdog ไม่สำเร็จ'),
+      });
+    }
+  };
+
+  const handleUnlinkOfficial = async () => {
+    setPairingFeedback(null);
+    setBusyAction('official-unlink');
+    const res = await alerts.unlinkOfficialPairing();
+    setBusyAction(null);
+    setPairingFeedback(
+      res.ok
+        ? { tone: 'ok', message: t('Disconnected Official Telegram Bot.', 'ยกเลิกการเชื่อมต่อบอททางการเรียบร้อยแล้ว') }
+        : { tone: 'error', message: res.error || t('Failed to disconnect.', 'ยกเลิกการเชื่อมต่อไม่สำเร็จ') },
+    );
+  };
+
   return (
     <div className="tg-alerts-stack">
+      {/* 1-Click Official Bot & 24/7 Server Watchdog */}
+      <div className="card tg-alerts-card">
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', minWidth: 0 }}>
+            <Zap size={16} aria-hidden="true" />
+            <h2 className="card-title">
+              {t('1-Click Official Bot & 24/7 Server Watchdog', 'เชื่อมต่อบอททางการ 1-Click & ระบบเฝ้าระวัง 24/7')}
+            </h2>
+            {pairingStatus.officialBotConfigured ? (
+              <span className="desk-conn-pill" data-state={pairingStatus.linked ? 'connected' : 'disconnected'}>
+                <span className="desk-conn-dot" data-state={pairingStatus.linked ? 'connected' : 'disconnected'} aria-hidden="true" />
+                {pairingStatus.linked
+                  ? t(`Official Bot paired (@${pairingStatus.botUsername})`, `เชื่อมบอททางการแล้ว (@${pairingStatus.botUsername})`)
+                  : t('Not paired', 'ยังไม่เชื่อมต่อ')}
+              </span>
+            ) : (
+              <span className="desk-conn-pill" data-state="unavailable">
+                <span className="desk-conn-dot" data-state="unavailable" aria-hidden="true" />
+                {t('Optional · BYOK Ready', 'ตัวเลือกเสริม · ใช้ BYOK ได้ทันที')}
+              </span>
+            )}
+          </div>
+          {pairingStatus.officialBotConfigured && pairingStatus.linked && pairingStatus.chatIdMasked && (
+            <span className="mono" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+              Chat: {pairingStatus.chatIdMasked}
+            </span>
+          )}
+        </div>
+
+        {pairingStatus.officialBotConfigured && pairingStatus.linked ? (
+          <>
+            <p className="tg-alerts-sub">
+              {t(
+                'Your Telegram chat is paired with TallyNX servers for always-on 24/7 MT5 Live Bridge drawdown monitoring and automated weekday Morning Briefings — even when your browser is closed.',
+                'แชต Telegram ของคุณเชื่อมต่อกับเซิร์ฟเวอร์ TallyNX แล้ว พร้อมเฝ้าระวัง Drawdown จาก MT5 Live Bridge ตลอด 24/7 และส่ง Morning Briefing ทุกเช้าวันจันทร์–ศุกร์ แม้ปิดเบราว์เซอร์',
+              )}
+            </p>
+            <div className="tg-rules-grid">
+              <div className="tg-rule-tile">
+                <label className="tg-toggle-inline">
+                  <input
+                    type="checkbox"
+                    disabled={busyAction !== null}
+                    checked={pairingStatus.liveBridgeAlertsEnabled}
+                    onChange={(e) => void handleUpdatePairingPref({ liveBridgeAlertsEnabled: e.target.checked })}
+                  />
+                  <strong>{t('24/7 Live Bridge Drawdown Alerts (browser closed)', 'แจ้งเตือน Drawdown จาก Live Bridge 24/7 (แม้ปิดเบราว์เซอร์)')}</strong>
+                </label>
+                <p className="tg-rule-desc">
+                  {t(
+                    'Server-side alerts at 70% warning and 90% critical daily loss directly on incoming MT5 EA pushes.',
+                    'แจ้งเตือนตรงจากเซิร์ฟเวอร์เมื่อขาดทุนรายวันแตะ 70% (เฝ้าระวัง) และ 90% (วิกฤต) ทันทีที่ MT5 EA ส่งข้อมูลเข้ามา',
+                  )}
+                </p>
+              </div>
+              <div className="tg-rule-tile">
+                <label className="tg-toggle-inline">
+                  <input
+                    type="checkbox"
+                    disabled={busyAction !== null}
+                    checked={pairingStatus.morningBriefingEnabled}
+                    onChange={(e) => void handleUpdatePairingPref({ morningBriefingEnabled: e.target.checked })}
+                  />
+                  <strong>{t('Weekday 07:30 BKK Morning Briefing', 'สรุปความเสี่ยงเช้าวันจันทร์–ศุกร์ 07:30 BKK')}</strong>
+                </label>
+                <p className="tg-rule-desc">
+                  {t(
+                    'Automated pre-session portfolio readiness card, ASCII Risk Gauge, and US macro blackout radar.',
+                    'ส่งการ์ดความพร้อมพอร์ต, ASCII Risk Gauge และปฏิทินข่าวแดง US Macro อัตโนมัติทุกเช้าวันทำงาน',
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="tg-actions-row">
+              <button type="button" className="btn sm" disabled={busyAction !== null} onClick={() => void handleRefreshPairing()}>
+                <RefreshCw size={14} aria-hidden="true" />{' '}
+                {busyAction === 'official-refresh' ? t('Refreshing...', 'กำลังรีเฟรช...') : t('Refresh Status', 'รีเฟรชสถานะ')}
+              </button>
+              <button type="button" className="btn sm" disabled={busyAction !== null} onClick={() => void handleUnlinkOfficial()}>
+                <Unlink size={14} aria-hidden="true" />{' '}
+                {busyAction === 'official-unlink' ? t('Disconnecting...', 'กำลังยกเลิก...') : t('Disconnect', 'ยกเลิกการเชื่อมต่อ')}
+              </button>
+            </div>
+          </>
+        ) : pairingStatus.officialBotConfigured ? (
+          <>
+            <p className="tg-alerts-sub">
+              {t(
+                `Pair with @${pairingStatus.botUsername} in 1 click (no @BotFather setup needed) to unlock 24/7 server-side Live Bridge drawdown alerts and weekday 07:30 BKK Morning Briefings.`,
+                `เชื่อมต่อ @${pairingStatus.botUsername} ในคลิกเดียว (ไม่ต้องตั้งค่า @BotFather) เพื่อเปิดระบบเตือน Drawdown 24/7 แม้ปิดเบราว์เซอร์ และ Morning Briefing ทุกเช้า 07:30 BKK`,
+              )}
+            </p>
+            {isSignedIn ? (
+              <div className="tg-actions-row">
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleStartOfficialPairing()}
+                >
+                  <Zap size={14} aria-hidden="true" />{' '}
+                  {busyAction === 'official-pair'
+                    ? t('Generating 1-click link...', 'กำลังสร้างลิงก์เชื่อมต่อ...')
+                    : t('Connect Telegram (1-Click)', 'เชื่อมต่อ Telegram (1-Click)')}
+                </button>
+                <button type="button" className="btn sm" disabled={busyAction !== null} onClick={() => void handleRefreshPairing()}>
+                  <RefreshCw size={14} aria-hidden="true" />{' '}
+                  {busyAction === 'official-refresh' ? t('Checking...', 'กำลังตรวจสอบ...') : t('Refresh Status', 'รีเฟรชสถานะ')}
+                </button>
+              </div>
+            ) : (
+              <p className="tg-privacy-note">
+                {t(
+                  'Sign in to TallyNX Desk to enable 1-Click Official Bot pairing and 24/7 server alerts. You can still use BYOK Telegram below immediately.',
+                  'เข้าสู่ระบบ TallyNX Desk เพื่อเปิดใช้งานเชื่อมต่อบอททางการ 1-Click และเตือน 24/7 (หรือใช้โหมด BYOK ด้านล่างได้ทันที)',
+                )}
+              </p>
+            )}
+            {pairingStatus.pendingDeepLink && (
+              <div className="tg-hud-preview mono" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                <a
+                  href={pairingStatus.pendingDeepLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--emerald-ink)', textDecoration: 'underline' }}
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  {pairingStatus.pendingDeepLink}
+                </a>
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="tg-alerts-sub">
+            {t(
+              'Official 1-Click Bot is optional (deployment admins can set TELEGRAM_BOT_TOKEN on Vercel to enable 1-click pairing & 24/7 server alerts). Your personal BYOK Telegram Bot below works immediately right now!',
+              'บอททางการแบบ 1-Click เป็นตัวเลือกเสริม (ผู้ดูแลระบบสามารถตั้งค่า TELEGRAM_BOT_TOKEN บน Vercel เพื่อเปิด 1-Click และเตือน 24/7) ส่วนโหมด BYOK ด้านล่างพร้อมใช้งานทันทีตอนนี้เลย!',
+            )}
+          </p>
+        )}
+
+        {pairingFeedback && (
+          <p className="tg-feedback" data-tone={pairingFeedback.tone} role={pairingFeedback.tone === 'error' ? 'alert' : 'status'}>
+            {pairingFeedback.tone === 'ok' ? <CheckCircle2 size={14} aria-hidden="true" /> : <TriangleAlert size={14} aria-hidden="true" />}
+            <span>{pairingFeedback.message}</span>
+          </p>
+        )}
+      </div>
+
       {/* Channel 1: God-Tier BYOK Telegram Bot */}
       <div className="card tg-alerts-card">
         <div className="card-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
