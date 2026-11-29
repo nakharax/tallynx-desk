@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/*.test.ts server/fundednext/phase1.test.ts",
+    "test": "tsx --test src/utils/*.test.ts server/fundednext/phase1.test.ts server/alerts/telegramRouter.test.ts",
     "test:responsive": "python3 scripts/responsive-smoke.py"
   },
   "dependencies": {

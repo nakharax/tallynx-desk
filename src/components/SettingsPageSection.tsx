@@ -3,8 +3,10 @@ import { RefreshCw } from 'lucide-react';
 import { DESK_I18N, deskText, type DeskLanguage } from '../utils/deskI18n';
 import { navigateDeskTabs } from '../utils/navigateDeskTabs';
 import { AiAndDataKeysCard } from './AiAndDataKeysCard';
+import { TelegramAlertsCard } from './TelegramAlertsCard';
+import type { DeskAlertsController } from '../hooks/useDeskAlerts';
 
-const SETTINGS_TABS = ['display', 'keys', 'accounts', 'sync'] as const;
+const SETTINGS_TABS = ['display', 'keys', 'alerts', 'accounts', 'sync'] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 interface SettingsPageSectionProps {
@@ -26,6 +28,7 @@ interface SettingsPageSectionProps {
   mt5ConfiguredCount?: number;
   fundedNextConnectedCount?: number;
   fundedNextReconnectCount?: number;
+  deskAlerts: DeskAlertsController;
   brandingContent: React.ReactNode;
   accountsContent: React.ReactNode;
   syncContent: React.ReactNode;
@@ -50,6 +53,7 @@ export const SettingsPageSection: React.FC<SettingsPageSectionProps> = ({
   mt5ConfiguredCount = 0,
   fundedNextConnectedCount = 0,
   fundedNextReconnectCount = 0,
+  deskAlerts,
   brandingContent,
   accountsContent,
   syncContent,
@@ -182,6 +186,7 @@ export const SettingsPageSection: React.FC<SettingsPageSectionProps> = ({
       </div>
     </>,
     keys: <AiAndDataKeysCard uid={firebaseUid} lang={lang} />,
+    alerts: <TelegramAlertsCard lang={lang} alerts={deskAlerts} />,
     accounts: <div className="settings-ports-block">{accountsContent}</div>,
     sync: <>
       <div className="card settings-mt5-card">

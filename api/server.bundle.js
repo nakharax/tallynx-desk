@@ -1,8 +1,8 @@
 // server.ts
 import "dotenv/config";
-import crypto2 from "crypto";
+import crypto3 from "crypto";
 import { EventEmitter } from "events";
-import express5 from "express";
+import express6 from "express";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -4505,6 +4505,181 @@ function createSiteTrafficRouter(options = {}) {
   return router;
 }
 
+// server/alerts/telegramRouter.ts
+import crypto2 from "node:crypto";
+import express5 from "express";
+
+// src/utils/telegramAlerts.ts
+import { useMemo, useSyncExternalStore } from "react";
+var TELEGRAM_HEADERS = {
+  botToken: "X-TallyNX-Telegram-Token",
+  chatId: "X-TallyNX-Telegram-Chat-Id"
+};
+var TELEGRAM_MAX_TEXT_LENGTH = 1600;
+var STALE_FEED_MS = 5 * 6e4;
+function normalizeTelegramBotToken(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return isValidTelegramBotToken(trimmed) ? trimmed : void 0;
+}
+function isValidTelegramBotToken(value) {
+  return /^\d{6,15}:[A-Za-z0-9_-]{30,80}$/.test(value.trim());
+}
+function normalizeTelegramChatId(value) {
+  if (typeof value !== "string" && typeof value !== "number") return void 0;
+  const trimmed = String(value).trim();
+  return isValidTelegramChatId(trimmed) ? trimmed : void 0;
+}
+function isValidTelegramChatId(value) {
+  const trimmed = value.trim();
+  return /^-?\d{5,20}$/.test(trimmed) || /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(trimmed);
+}
+
+// server/alerts/telegramRouter.ts
+function getClientIp(req) {
+  const fwd = req.headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) {
+    return fwd.split(",")[0]?.trim() || "unknown";
+  }
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
+function hashKey(value) {
+  return crypto2.createHash("sha256").update(value).digest("hex").slice(0, 16);
+}
+function sanitizeAlertText(raw) {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "").trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, TELEGRAM_MAX_TEXT_LENGTH);
+}
+function classifyTelegramFailure(status, description) {
+  const lower = description.toLowerCase();
+  if (status === 401 || lower.includes("unauthorized")) {
+    return { code: "INVALID_BOT_TOKEN", message: "Telegram rejected the bot token. Verify the token from @BotFather." };
+  }
+  if (status === 403 || lower.includes("blocked") || lower.includes("forbidden")) {
+    return { code: "BOT_BLOCKED", message: "Telegram blocked delivery. Send /start to your bot first or check group permissions." };
+  }
+  if (status === 400 && (lower.includes("chat not found") || lower.includes("chat_id"))) {
+    return { code: "CHAT_NOT_FOUND", message: "Telegram chat not found. Send /start to your bot and verify your Chat ID." };
+  }
+  if (status === 429) {
+    return { code: "TELEGRAM_RATE_LIMITED", message: "Telegram rate limit reached. Wait a moment before retrying." };
+  }
+  return { code: "TELEGRAM_API_ERROR", message: description || `Telegram returned HTTP ${status}.` };
+}
+async function sendTelegramMessage(botToken, chatId, text, fetchImpl) {
+  const endpoint = `https://api.telegram.org/bot${botToken}/sendMessage`;
+  try {
+    const response = await fetchImpl(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        disable_web_page_preview: true
+      }),
+      redirect: "error",
+      signal: AbortSignal.timeout(8e3)
+    });
+    const payload = await response.json().catch(() => null);
+    if (response.ok && payload?.ok) {
+      return {
+        ok: true,
+        status: 200,
+        messageId: typeof payload.result?.message_id === "number" ? payload.result.message_id : void 0
+      };
+    }
+    const classified = classifyTelegramFailure(response.status, String(payload?.description ?? ""));
+    return {
+      ok: false,
+      status: response.status >= 400 && response.status < 500 ? response.status : 502,
+      errorCode: classified.code,
+      errorMessage: classified.message
+    };
+  } catch (err) {
+    const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+    return {
+      ok: false,
+      status: 504,
+      errorCode: isTimeout ? "TELEGRAM_TIMEOUT" : "TELEGRAM_NETWORK_ERROR",
+      errorMessage: isTimeout ? "Telegram API request timed out." : "Could not reach Telegram Bot API."
+    };
+  }
+}
+function createTelegramAlertsRouter(options = {}) {
+  const router = express5.Router();
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  async function handleRelay(req, res, mode) {
+    res.setHeader("Cache-Control", "no-store");
+    const botToken = normalizeTelegramBotToken(req.get(TELEGRAM_HEADERS.botToken));
+    const chatId = normalizeTelegramChatId(req.get(TELEGRAM_HEADERS.chatId));
+    if (!botToken) {
+      res.status(400).json({
+        ok: false,
+        code: "INVALID_BOT_TOKEN",
+        error: "Invalid or missing Telegram bot token header."
+      });
+      return;
+    }
+    if (!chatId) {
+      res.status(400).json({
+        ok: false,
+        code: "INVALID_CHAT_ID",
+        error: "Invalid or missing Telegram Chat ID header."
+      });
+      return;
+    }
+    if (options.checkDistributedRateLimit) {
+      const rateKey = `tg:${mode}:${getClientIp(req)}:${hashKey(chatId)}`;
+      const maxRequests = mode === "test" ? 10 : 20;
+      const limit = await options.checkDistributedRateLimit(rateKey, maxRequests);
+      if (!limit.allowed) {
+        res.setHeader("Retry-After", String(limit.retryAfterSec));
+        res.status(429).json({
+          ok: false,
+          code: "RATE_LIMITED",
+          error: `Too many Telegram alert requests. Retry in ${limit.retryAfterSec}s.`
+        });
+        return;
+      }
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const lang = body.lang === "th" ? "th" : "en";
+    const text = mode === "test" ? sanitizeAlertText(body.text) ?? (lang === "th" ? "\u2705 \u0E17\u0E14\u0E2A\u0E2D\u0E1A\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D TallyNX Desk \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08\n\n\u0E1A\u0E2D\u0E17 Telegram BYOK \u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E23\u0E31\u0E1A\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19 Drawdown, \u0E27\u0E34\u0E19\u0E31\u0E22\u0E01\u0E32\u0E23\u0E40\u0E17\u0E23\u0E14, \u0E02\u0E48\u0E32\u0E27\u0E41\u0E14\u0E07 US Macro \u0E41\u0E25\u0E30\u0E2A\u0E16\u0E32\u0E19\u0E30 MT5 Live Bridge \u0E41\u0E25\u0E49\u0E27" : "\u2705 TallyNX Desk Telegram Alert Connected\n\nYour BYOK Telegram bot is verified for drawdown, behavioral guardrail, US macro news blackout, and live feed alerts.") : sanitizeAlertText(body.text);
+    if (!text) {
+      res.status(400).json({
+        ok: false,
+        code: "INVALID_MESSAGE_TEXT",
+        error: "Alert message text is required."
+      });
+      return;
+    }
+    const result = await sendTelegramMessage(botToken, chatId, text, fetchImpl);
+    if (!result.ok) {
+      res.status(result.status).json({
+        ok: false,
+        code: result.errorCode ?? "TELEGRAM_API_ERROR",
+        error: result.errorMessage ?? "Telegram delivery failed."
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      botVerified: true,
+      messageId: result.messageId ?? null,
+      sentAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  }
+  router.post("/alerts/telegram/test", (req, res) => {
+    void handleRelay(req, res, "test");
+  });
+  router.post("/alerts/telegram/send", (req, res) => {
+    void handleRelay(req, res, "send");
+  });
+  return router;
+}
+
 // server/ai/platformPrivilege.ts
 function readFirebaseLookupCaller(payload, requireVerifiedEmail) {
   const users = asRecord(payload)?.users;
@@ -5325,7 +5500,7 @@ function normalizeLiveBridgeState(body, rawMeta) {
 var LIVE_BRIDGE_STORE_PATH = path.join(os.tmpdir(), "tredyn_live_bridge_store_v32.json");
 var liveBridgeMemoryStore = /* @__PURE__ */ new Map();
 function hashTredynApiKey(rawKey) {
-  return crypto2.createHash("sha256").update(rawKey.trim()).digest("hex");
+  return crypto3.createHash("sha256").update(rawKey.trim()).digest("hex");
 }
 function isValidTredynApiKey(rawKey) {
   const cleaned = rawKey.trim();
@@ -5451,8 +5626,8 @@ async function probeSinglePropFirm(firm, forceRefresh = false) {
   return result;
 }
 function createApp() {
-  const app2 = express5();
-  app2.use(express5.json({ limit: "8mb" }));
+  const app2 = express6();
+  app2.use(express6.json({ limit: "8mb" }));
   const sovereignMt5BaseUrl = (process.env.MT5_SOVEREIGN_BASE_URL || process.env.FUNDEDNEXT_VPS_BASE_URL || process.env.FUNDEDNEXT_GATEWAY_URL || "").trim().replace(/\/+$/, "");
   const fundedNextVpsBaseUrl = (process.env.FUNDEDNEXT_VPS_BASE_URL || process.env.FUNDEDNEXT_GATEWAY_URL || sovereignMt5BaseUrl).trim().replace(/\/+$/, "");
   let fundedNext;
@@ -6521,7 +6696,7 @@ function createApp() {
         firstTicket: verifiedPositions[0].ticket,
         lastTicket: verifiedPositions[verifiedPositions.length - 1].ticket
       });
-      const proofHash = crypto2.createHash("sha256").update(proofPayload).digest("hex");
+      const proofHash = crypto3.createHash("sha256").update(proofPayload).digest("hex");
       const rawBp = body.blueprint || {};
       const blueprint = {
         directionMode: rawBp.directionMode === "BUY" || rawBp.directionMode === "SELL" ? rawBp.directionMode : "BOTH",
@@ -7395,23 +7570,23 @@ ${safeChart}` : ""}${SAFE_HARBOR_REMINDER}`;
       return null;
     }
     if (!devEphemeralSsoSecret) {
-      devEphemeralSsoSecret = crypto2.randomBytes(32).toString("hex");
+      devEphemeralSsoSecret = crypto3.randomBytes(32).toString("hex");
     }
     return devEphemeralSsoSecret;
   }
   const signSsoPayload = (payload, key) => {
     const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-    const sig = crypto2.createHmac("sha256", key).update(encoded).digest("base64url");
+    const sig = crypto3.createHmac("sha256", key).update(encoded).digest("base64url");
     return `${encoded}.${sig}`;
   };
   const verifySsoToken = (token, key) => {
     const parts = String(token || "").trim().split(".");
     if (parts.length !== 2) return null;
     const [encoded, sig] = parts;
-    const expectedSig = crypto2.createHmac("sha256", key).update(encoded).digest("base64url");
+    const expectedSig = crypto3.createHmac("sha256", key).update(encoded).digest("base64url");
     const sigBuf = Buffer.from(sig, "utf8");
     const expBuf = Buffer.from(expectedSig, "utf8");
-    if (sigBuf.length !== expBuf.length || !crypto2.timingSafeEqual(sigBuf, expBuf)) return null;
+    if (sigBuf.length !== expBuf.length || !crypto3.timingSafeEqual(sigBuf, expBuf)) return null;
     try {
       const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
       const rawExp = Number(parsed.exp);
@@ -7452,7 +7627,7 @@ ${safeChart}` : ""}${SAFE_HARBOR_REMINDER}`;
       ...email ? { email } : {},
       ...displayName ? { displayName } : {},
       exp: expSec,
-      nonce: crypto2.randomUUID()
+      nonce: crypto3.randomUUID()
     }, ssoHmacKey);
     res.json({
       ok: true,
@@ -7631,6 +7806,7 @@ ${safeChart}` : ""}${SAFE_HARBOR_REMINDER}`;
   app2.use("/api", createRiskSuperviseRouter({ resolveDeskAiAccess, checkDistributedRateLimit }));
   app2.use("/api", createComexBridgeRouter({ fetchLiveSpotQuote }));
   app2.use("/api", createSiteTrafficRouter({ defaultSite: "desk" }));
+  app2.use("/api", createTelegramAlertsRouter({ checkDistributedRateLimit }));
   app2.all("/api/*", (_req, res) => {
     res.status(404).json({ ok: false, error: "API route not found" });
   });
@@ -7649,7 +7825,7 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(
-      express5.static(distPath, {
+      express6.static(distPath, {
         etag: true,
         lastModified: true,
         setHeaders(res, filePath) {
