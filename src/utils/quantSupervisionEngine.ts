@@ -43,6 +43,31 @@ interface PortfolioRiskAudit {
   notes: string[];
 }
 
+export interface ReturnHistogramBin {
+  binCenterPct: number;
+  count: number;
+  isTail95: boolean;
+  isTail99: boolean;
+}
+
+export interface QuantMicrostructureMetrics {
+  var99Pct: number | null;
+  var99Usd: number | null;
+  cvar95Pct: number | null;
+  cvar95Usd: number | null;
+  cvar99Pct: number | null;
+  cvar99Usd: number | null;
+  garmanKlassVolAnnualPct: number | null;
+  closeVolAnnualPct: number | null;
+  skewness: number | null;
+  excessKurtosis: number | null;
+  hurstExponent: number | null;
+  hurstLabel: 'TRENDING' | 'RANDOM_WALK' | 'MEAN_REVERTING' | 'INSUFFICIENT_DATA';
+  volPercentile: number | null;
+  atrRiskMultiplier: number;
+  returnHistogram: ReturnHistogramBin[];
+}
+
 export interface QuantSupervisionSnapshot {
   symbol: string;
   timeframe: string;
@@ -64,6 +89,7 @@ export interface QuantSupervisionSnapshot {
   structuralSupportZones: StructuralZone[];
   structuralResistanceZones: StructuralZone[];
   portfolioRiskAudit: PortfolioRiskAudit;
+  quantMetrics: QuantMicrostructureMetrics;
   hasVolumeData: boolean;
 }
 
@@ -264,6 +290,219 @@ function computePortfolioRisk(
   };
 }
 
+const NORMAL_QUANTILE_99 = 2.326347874;
+const NORMAL_ES_95 = 2.062712808; // phi(z_0.95) / 0.05
+const NORMAL_ES_99 = 2.66521422;  // phi(z_0.99) / 0.01
+
+function computeHurstExponent(returns: readonly number[]): number | null {
+  if (returns.length < 32) return null;
+  const lags = [8, 16, 32, 64].filter((n) => n <= Math.floor(returns.length / 2));
+  if (lags.length < 2) return null;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const lag of lags) {
+    const blocks = Math.floor(returns.length / lag);
+    let rsSum = 0;
+    let validBlocks = 0;
+    for (let b = 0; b < blocks; b++) {
+      const slice = returns.slice(b * lag, (b + 1) * lag);
+      const m = slice.reduce((s, v) => s + v, 0) / lag;
+      let cum = 0;
+      let maxCum = -Infinity;
+      let minCum = Infinity;
+      let sq = 0;
+      for (const v of slice) {
+        const diff = v - m;
+        cum += diff;
+        if (cum > maxCum) maxCum = cum;
+        if (cum < minCum) minCum = cum;
+        sq += diff * diff;
+      }
+      const std = Math.sqrt(sq / lag);
+      const range = maxCum - minCum;
+      if (std > 1e-12 && range > 0) {
+        rsSum += range / std;
+        validBlocks++;
+      }
+    }
+    if (validBlocks > 0) {
+      xs.push(Math.log(lag));
+      ys.push(Math.log(rsSum / validBlocks));
+    }
+  }
+  if (xs.length < 2) return null;
+  const mx = xs.reduce((s, v) => s + v, 0) / xs.length;
+  const my = ys.reduce((s, v) => s + v, 0) / ys.length;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < xs.length; i++) {
+    num += (xs[i]! - mx) * (ys[i]! - my);
+    den += (xs[i]! - mx) ** 2;
+  }
+  if (den <= 1e-12) return null;
+  return Math.max(0.05, Math.min(0.95, Number((num / den).toFixed(2))));
+}
+
+function computeQuantMicrostructureMetrics(
+  candles: readonly MarketCandle[],
+  trueRanges: readonly Decimal[],
+  atr: Decimal | null,
+  barsPerDay: number,
+  volatilityRegime: VolatilityRegime,
+  equityUsd: number | null,
+): QuantMicrostructureMetrics {
+  const numReturns: number[] = [];
+  for (let i = 1; i < candles.length; i++) {
+    const prev = candles[i - 1]!.close;
+    const cur = candles[i]!.close;
+    if (prev > 0 && cur > 0) numReturns.push((cur - prev) / prev);
+  }
+
+  const n = numReturns.length;
+  const round2 = (v: number) => Number(v.toFixed(2));
+  let closeVolAnnualPct: number | null = null;
+  let skewness: number | null = null;
+  let excessKurtosis: number | null = null;
+  let var99Pct: number | null = null;
+  let cvar95Pct: number | null = null;
+  let cvar99Pct: number | null = null;
+  let returnHistogram: ReturnHistogramBin[] = [];
+
+  if (n >= 5) {
+    const m = numReturns.reduce((s, v) => s + v, 0) / n;
+    let m2 = 0;
+    let m3 = 0;
+    let m4 = 0;
+    for (const r of numReturns) {
+      const d = r - m;
+      const d2 = d * d;
+      m2 += d2;
+      m3 += d2 * d;
+      m4 += d2 * d2;
+    }
+    const variance = m2 / (n - 1);
+    const std = Math.sqrt(Math.max(0, variance));
+    const scaleDay = Math.sqrt(barsPerDay);
+    const scaleAnnual = Math.sqrt(barsPerDay * 252);
+
+    if (std > 1e-12) {
+      closeVolAnnualPct = round2(std * scaleAnnual * 100);
+      const popStd = Math.sqrt(m2 / n);
+      if (popStd > 1e-12) {
+        skewness = round2((m3 / n) / (popStd ** 3));
+        excessKurtosis = round2((m4 / n) / (popStd ** 4) - 3);
+      }
+
+      // Blend historical empirical tail with parametric normal tail (conservative max) for VaR 99% & CVaR 95%/99%.
+      const sorted = [...numReturns].sort((a, b) => a - b);
+      const idx95 = Math.max(0, Math.floor(n * 0.05));
+      const idx99 = Math.max(0, Math.floor(n * 0.01));
+      const histVar95 = Math.abs(Math.min(0, sorted[idx95] ?? 0));
+      const histVar99 = Math.abs(Math.min(0, sorted[idx99] ?? 0));
+      const tail95 = sorted.slice(0, Math.max(1, idx95 + 1));
+      const tail99 = sorted.slice(0, Math.max(1, idx99 + 1));
+      const histEs95 = Math.abs(Math.min(0, tail95.reduce((s, v) => s + v, 0) / tail95.length));
+      const histEs99 = Math.abs(Math.min(0, tail99.reduce((s, v) => s + v, 0) / tail99.length));
+
+      const paramVar99 = std * NORMAL_QUANTILE_99;
+      const paramEs95 = std * NORMAL_ES_95;
+      const paramEs99 = std * NORMAL_ES_99;
+
+      var99Pct = round2(Math.max(paramVar99, histVar99) * scaleDay * 100);
+      cvar95Pct = round2(Math.max(paramEs95, histEs95) * scaleDay * 100);
+      cvar99Pct = round2(Math.max(paramEs99, histEs99) * scaleDay * 100);
+
+      // Build 14-bin return histogram in % units
+      const minR = sorted[0]!;
+      const maxR = sorted[sorted.length - 1]!;
+      const span = maxR - minR;
+      if (span > 1e-9) {
+        const binCount = 14;
+        const step = span / binCount;
+        const bins = Array.from({ length: binCount }, (_, idx) => {
+          const center = minR + (idx + 0.5) * step;
+          return {
+            binCenterPct: Number((center * 100).toFixed(3)),
+            count: 0,
+            isTail95: center <= -Math.max(std * 1.64485, histVar95),
+            isTail99: center <= -Math.max(paramVar99, histVar99),
+          };
+        });
+        for (const r of numReturns) {
+          const b = Math.min(binCount - 1, Math.max(0, Math.floor((r - minR) / step)));
+          bins[b]!.count++;
+        }
+        returnHistogram = bins;
+      }
+    }
+  }
+
+  // Garman-Klass OHLC Volatility Estimator: 0.5*(ln(H/L))^2 - (2*ln(2)-1)*(ln(C/O))^2
+  let garmanKlassVolAnnualPct: number | null = null;
+  if (candles.length >= 10) {
+    const gkCoeff = 2 * Math.LN2 - 1;
+    let gkSum = 0;
+    let gkCount = 0;
+    for (const c of candles) {
+      if (c.open > 0 && c.high > 0 && c.low > 0 && c.close > 0 && c.high >= c.low) {
+        const hl = Math.log(c.high / c.low);
+        const co = Math.log(c.close / c.open);
+        const barVar = Math.max(0, 0.5 * hl * hl - gkCoeff * co * co);
+        gkSum += barVar;
+        gkCount++;
+      }
+    }
+    if (gkCount >= 10) {
+      garmanKlassVolAnnualPct = round2(Math.sqrt((gkSum / gkCount) * barsPerDay * 252) * 100);
+    }
+  }
+
+  const hurstExponent = computeHurstExponent(numReturns);
+  const hurstLabel: QuantMicrostructureMetrics['hurstLabel'] =
+    hurstExponent === null
+      ? 'INSUFFICIENT_DATA'
+      : hurstExponent >= 0.56
+        ? 'TRENDING'
+        : hurstExponent <= 0.44
+          ? 'MEAN_REVERTING'
+          : 'RANDOM_WALK';
+
+  // ATR Volatility Percentile rank across trueRanges window
+  let volPercentile: number | null = null;
+  if (atr !== null && trueRanges.length >= 20) {
+    const atrNum = atr.toNumber();
+    const trNums = trueRanges.slice(-120).map((tr) => tr.toNumber());
+    const belowOrEq = trNums.filter((v) => v <= atrNum).length;
+    volPercentile = Math.round((belowOrEq / trNums.length) * 100);
+  }
+
+  const atrRiskMultiplier =
+    volatilityRegime === 'HIGH_VOLATILITY' || (volPercentile !== null && volPercentile >= 85)
+      ? 0.5
+      : (volPercentile !== null && volPercentile >= 65) || (excessKurtosis !== null && excessKurtosis >= 3)
+        ? 0.75
+        : 1.0;
+
+  const hasPosEq = equityUsd !== null && equityUsd > 0;
+  return {
+    var99Pct,
+    var99Usd: hasPosEq && var99Pct !== null ? round2(equityUsd * (var99Pct / 100)) : null,
+    cvar95Pct,
+    cvar95Usd: hasPosEq && cvar95Pct !== null ? round2(equityUsd * (cvar95Pct / 100)) : null,
+    cvar99Pct,
+    cvar99Usd: hasPosEq && cvar99Pct !== null ? round2(equityUsd * (cvar99Pct / 100)) : null,
+    garmanKlassVolAnnualPct,
+    closeVolAnnualPct,
+    skewness,
+    excessKurtosis,
+    hurstExponent,
+    hurstLabel,
+    volPercentile,
+    atrRiskMultiplier,
+    returnHistogram,
+  };
+}
+
 export function computeQuantSupervisionSnapshot(
   symbol: string, timeframe: string, input: readonly MarketCandle[], portfolio?: QuantPortfolioInput,
 ): QuantSupervisionSnapshot {
@@ -303,6 +542,17 @@ export function computeQuantSupervisionSnapshot(
   });
   const atr = wilderAverage(trueRanges, 14);
   const ema20 = ema20Series.at(-1) ?? null;
+  const volatilityRegime = resolveVolatilityRegime(closes, trueRanges, atr, ema20, barsPerDay);
+  const cleanPortfolio = sanitizeQuantPortfolioInput(portfolio);
+  const portfolioRiskAudit = computePortfolioRisk(closes, barsPerDay, cleanPortfolio);
+  const quantMetrics = computeQuantMicrostructureMetrics(
+    candles,
+    trueRanges,
+    atr,
+    barsPerDay,
+    volatilityRegime,
+    portfolioRiskAudit.equityUsd,
+  );
   return {
     symbol, timeframe,
     candleCount: candles.length,
@@ -316,10 +566,11 @@ export function computeQuantSupervisionSnapshot(
     bollingerSeries,
     atr14: atr?.toNumber() ?? null,
     atrPctOfPrice: last && atr ? atr.div(last).mul(100).toNumber() : null,
-    volatilityRegime: resolveVolatilityRegime(closes, trueRanges, atr, ema20, barsPerDay),
+    volatilityRegime,
     structuralSupportZones: last ? computeStructuralZones(candles, 'SUPPORT', atr, last) : [],
     structuralResistanceZones: last ? computeStructuralZones(candles, 'RESISTANCE', atr, last) : [],
-    portfolioRiskAudit: computePortfolioRisk(closes, barsPerDay, sanitizeQuantPortfolioInput(portfolio)),
+    portfolioRiskAudit,
+    quantMetrics,
     hasVolumeData: cumulativeVolume.gt(0),
   };
 }

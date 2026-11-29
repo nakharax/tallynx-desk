@@ -1,12 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowUpRight, Radio } from 'lucide-react';
-import { useLiveChartFeed } from '../utils/useLiveChartFeed';
+import { formatChartPrice, useLiveChartFeed } from '../utils/useLiveChartFeed';
 import { deskText, type DeskLanguage } from '../utils/deskI18n';
 import type { DeskTheme } from '../utils/webHandoff';
+import { buildTwelveDataRequestHeaders } from '../utils/aiProviderConfig';
+import { useByokCredentials } from '../utils/byokStorage';
+import { useRealTickStream } from '../hooks/useRealTickStream';
 
 interface TradingViewChartSectionProps {
   lang?: DeskLanguage;
   deskTheme?: DeskTheme;
+  uid?: string | null;
+  mt5ApiKey?: string;
   onOpenAiRisk: () => void;
   onOpenComex: () => void;
 }
@@ -38,23 +43,88 @@ const FEED_TIMEFRAMES: Record<TimeframeInterval, string | null> = {
   '1': null, '5': '5m', '15': '15m', '60': '1h', '240': '4h', D: '1d',
 };
 
-function ChartTelemetryTape({ timeframe, lang }: { timeframe: string | null; lang: DeskLanguage }) {
+function ChartTelemetryTape({
+  timeframe,
+  lang,
+  uid = null,
+  mt5ApiKey,
+}: {
+  timeframe: string | null;
+  lang: DeskLanguage;
+  uid?: string | null;
+  mt5ApiKey?: string;
+}) {
   const t = (en: string, th: string) => deskText(lang, en, th);
+  const byok = useByokCredentials(uid);
+  const requestHeaders = useMemo<Record<string, string>>(() => ({
+    ...buildTwelveDataRequestHeaders(byok.twelveDataKey),
+    ...(mt5ApiKey?.trim() ? { 'X-TallyNX-Api-Key': mt5ApiKey.trim() } : {}),
+  }), [byok.twelveDataKey, mt5ApiKey]);
+
   const { liveTelemetry, chartError } = useLiveChartFeed({
-    enabled: timeframe !== null, initialSymbol: 'XAUUSD', initialTimeframe: timeframe ?? '5m',
-    fetchStructureTf: false, pollIntervalMs: 30000,
+    enabled: timeframe !== null,
+    initialSymbol: 'XAUUSD',
+    initialTimeframe: timeframe ?? '5m',
+    fetchStructureTf: false,
+    pollIntervalMs: 30000,
+    requestHeaders,
   });
+
+  const realTick = useRealTickStream({
+    symbol: 'XAUUSD',
+    timeframe: timeframe ?? '5m',
+    enabled: true,
+    twelveDataKey: byok.twelveDataKey,
+    mt5ApiKey,
+  });
+
   const feed = liveTelemetry?.timeframe === timeframe ? liveTelemetry : null;
   const bias = feed?.trendBias;
-  const source = !timeframe ? t('M1 indicators unavailable', 'ไม่มีข้อมูลตัวชี้วัด M1')
-    : feed && (chartError || feed.staleCache) ? t('Showing the last available feed', 'แสดงข้อมูลล่าสุดที่มี')
-      : chartError ? t('Feed unavailable', 'แหล่งข้อมูลไม่พร้อมใช้งาน')
-    : feed ? feed.source : t('Loading indicators…', 'กำลังโหลดตัวชี้วัด…');
+  const tick = realTick.latestTick;
+  const source = tick
+    ? `${tick.source}${feed ? ` · ${feed.source}` : t(' · Strict Real-Tick (add Twelve Data BYOK for OHLCV indicators)', ' · Strict Real-Tick (ใส่คีย์ Twelve Data BYOK เพื่อดูตัวชี้วัดแท่งเทียน)')}`
+    : !timeframe
+      ? t('M1 indicators unavailable', 'ไม่มีข้อมูลตัวชี้วัด M1')
+      : feed && (chartError || feed.staleCache)
+        ? t('Showing the last available feed', 'แสดงข้อมูลล่าสุดที่มี')
+        : chartError
+          ? t('Strict Real-Tick · Connect Twelve Data BYOK or MT5 Bridge', 'Strict Real-Tick · เชื่อมต่อ Twelve Data BYOK หรือ MT5 Bridge')
+          : feed
+            ? feed.source
+            : t('Connecting real-tick feed…', 'กำลังเชื่อมต่อฟีดทิกจริง…');
+
   return (
     <div className="chart-tape">
       <div className="chart-tape-source">
-        <strong><Radio size={15} aria-hidden="true" /> XAUUSD · {(timeframe ?? '1m').toUpperCase()}</strong>
-        <small>{source}{feed && <> · <time dateTime={feed.fetchedAt}>{new Date(feed.fetchedAt).toLocaleTimeString('en-GB', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit' })} ICT</time></>}</small>
+        <strong>
+          <Radio size={15} aria-hidden="true" /> XAUUSD · {(timeframe ?? '1m').toUpperCase()}
+          <span className="rt-tape-pill" data-status={realTick.status}>
+            <i aria-hidden="true" />
+            {realTick.status === 'LIVE'
+              ? 'STRICT REAL-TICK'
+              : realTick.status === 'CONNECTING'
+                ? t('CONNECTING', 'กำลังเชื่อมต่อ')
+                : t('AWAITING FEED', 'รอฟีดทางการ')}
+          </span>
+        </strong>
+        <small>
+          {source}
+          {tick && (
+            <> · <time dateTime={new Date(tick.tsMs).toISOString()}>
+              {new Date(tick.tsMs).toLocaleTimeString('en-GB', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', second: '2-digit' })} ICT
+            </time></>
+          )}
+        </small>
+      </div>
+      <div>
+        <small>{t('Bid / Ask', 'Bid / Ask')}</small>
+        <strong className="mono">
+          {tick ? `${formatChartPrice(tick.bid, 'XAUUSD')} / ${formatChartPrice(tick.ask, 'XAUUSD')}` : '—'}
+        </strong>
+      </div>
+      <div>
+        <small>{t('Spread', 'สเปรด')}</small>
+        <strong className="mono">{tick ? `${tick.spreadPips.toFixed(1)} pips` : '—'}</strong>
       </div>
       <div><small>EMA20 / 50</small><strong>{feed ? feed.ema20.toFixed(2) + ' / ' + feed.ema50.toFixed(2) : '—'}</strong></div>
       <div><small>RSI14</small><strong>{feed?.rsi14.toFixed(1) ?? '—'}</strong></div>
@@ -98,12 +168,37 @@ const SingleTradingViewEmbed: React.FC<SingleTradingViewEmbedProps> = ({
     widgetWrap.style.inset = '0';
     widgetWrap.style.width = '100%';
     widgetWrap.style.height = '100%';
+    widgetWrap.style.display = 'flex';
+    widgetWrap.style.flexDirection = 'column';
 
     const widgetInner = document.createElement('div');
     widgetInner.className = 'tradingview-widget-container__widget';
     widgetInner.style.width = '100%';
-    widgetInner.style.height = '100%';
+    widgetInner.style.flex = '1 1 auto';
+    widgetInner.style.minHeight = '0';
     widgetWrap.appendChild(widgetInner);
+
+    const copyright = document.createElement('div');
+    copyright.className = 'tradingview-widget-copyright';
+    copyright.style.fontSize = '11px';
+    copyright.style.lineHeight = '22px';
+    copyright.style.padding = '0 10px';
+    copyright.style.textAlign = 'right';
+    copyright.style.opacity = '0.8';
+    copyright.style.flexShrink = '0';
+    const attributionLink = document.createElement('a');
+    attributionLink.href = 'https://www.tradingview.com/';
+    attributionLink.rel = 'noopener nofollow';
+    attributionLink.target = '_blank';
+    attributionLink.style.color = 'inherit';
+    attributionLink.style.textDecoration = 'underline';
+    attributionLink.textContent = deskText(
+      lang,
+      'Track all markets on TradingView',
+      'ติดตามทุกตลาดบน TradingView'
+    );
+    copyright.appendChild(attributionLink);
+    widgetWrap.appendChild(copyright);
 
     const script = document.createElement('script');
     script.type = 'text/javascript';
@@ -160,6 +255,8 @@ const SingleTradingViewEmbed: React.FC<SingleTradingViewEmbedProps> = ({
 export const TradingViewChartSection: React.FC<TradingViewChartSectionProps> = ({
   lang = 'en',
   deskTheme = 'alabaster',
+  uid = null,
+  mt5ApiKey,
   onOpenAiRisk,
   onOpenComex,
 }) => {
@@ -173,7 +270,7 @@ export const TradingViewChartSection: React.FC<TradingViewChartSectionProps> = (
 
   return (
     <section id="tv-chart-root" className="fx-analysis-root">
-      <ChartTelemetryTape key={timeframe ?? '1m'} timeframe={timeframe} lang={lang} />
+      <ChartTelemetryTape key={timeframe ?? '1m'} timeframe={timeframe} lang={lang} uid={uid} mt5ApiKey={mt5ApiKey} />
 
       <div className="card tv-workspace">
         <div className="card-header tv-toolbar">

@@ -16,6 +16,7 @@ import {
 } from '../utils/ghrRules';
 import { deskText } from '../utils/deskI18n';
 import type { DeskLanguage } from '../utils/deskI18n';
+import type { LegalTabId } from './LegalCenterModal';
 
 interface LicenseAccessModalProps {
   lang?: DeskLanguage;
@@ -30,6 +31,7 @@ interface LicenseAccessModalProps {
   onGoogleLogout: () => Promise<void>;
   onEntitlementUpdated: (next: EntitlementRecord) => void;
   onNotify: (msg: string) => void;
+  onOpenLegal?: (tab: LegalTabId) => void;
 }
 
 const LICENSE_ERROR_LABELS = new Map([
@@ -74,6 +76,7 @@ export const LicenseAccessModal: React.FC<LicenseAccessModalProps> = ({
   onGoogleLogout,
   onEntitlementUpdated,
   onNotify,
+  onOpenLegal,
 }) => {
   const t = (english: string, thai: string) => deskText(lang, english, thai);
   const isAdmin = isAdminUser(currentUser, entitlement, isClaimAdmin);
@@ -345,6 +348,7 @@ export const LicenseAccessModal: React.FC<LicenseAccessModalProps> = ({
                   <li>{t('Unlimited 3-TP calculator and the 4-leg calculator', 'เครื่องคำนวณ 3-TP แบบไม่จำกัดและเครื่องคำนวณ 4 ไม้')}</li>
                   <li>{t('Local MT5 .xlsx Autopsy', 'วิเคราะห์รายงาน MT5 .xlsx ย้อนหลังบนเครื่อง')}</li>
                   <li>{t('12-Gate pre-trade checklist', 'เช็กลิสต์ 12-Gate ก่อนเทรด')}</li>
+                  <li>{t('Real-time drawdown, guardrail & macro news alerts via BYOK Telegram Bot and browser', 'แจ้งเตือน Drawdown, วินัยการเทรด และข่าวแดงแบบเรียลไทม์ผ่าน Telegram Bot (BYOK) และเบราว์เซอร์')}</li>
                 </ul>
               </div>
               <div data-tier="pro">
@@ -353,14 +357,58 @@ export const LicenseAccessModal: React.FC<LicenseAccessModalProps> = ({
                   <li>{t('Read-only auto-sync via Live MT5 Bridge or FundedNext MCP on eligible accounts', 'ซิงก์แบบอ่านอย่างเดียวอัตโนมัติผ่าน Live MT5 Bridge หรือ FundedNext MCP สำหรับบัญชีที่รองรับ')}</li>
                   <li>{t('Multi-account cloud sync across devices', 'ซิงก์หลายบัญชีผ่านคลาวด์ข้ามอุปกรณ์')}</li>
                   <li>{t('AI Behavioral Coach for reviewing journal patterns and risk', 'โค้ช AI ช่วยทบทวนพฤติกรรมและความเสี่ยงจากสมุดบันทึก')}</li>
-                  <li>{t('Real-time drawdown and news alerts via Telegram and browser are planned', 'มีแผนเพิ่มการแจ้งเตือน Drawdown และข่าวสำคัญแบบเรียลไทม์ผ่าน Telegram และเบราว์เซอร์')}</li>
                 </ul>
               </div>
             </div>
           </section>
 
-          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-            {t('Non-custodial software for risk analysis, statistical modeling and trade journaling.', 'ซอฟต์แวร์วิเคราะห์ความเสี่ยง จำลองเชิงสถิติ และบันทึกผลเทรด โดยผู้ใช้เก็บรักษาเงินทุนด้วยตนเอง')}
+          <div
+            style={{
+              fontSize: '11px',
+              lineHeight: 1.55,
+              color: 'var(--text-muted)',
+              paddingTop: '8px',
+              borderTop: '1px solid var(--border-color)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px',
+            }}
+          >
+            <div>
+              {t(
+                'Non-custodial software for risk analysis, statistical modeling, and trade journaling. Not financial advice.',
+                'ซอฟต์แวร์วิเคราะห์ความเสี่ยง จำลองเชิงสถิติ และบันทึกผลเทรดแบบ Non-Custodial ไม่ใช่คำแนะนำการลงทุน'
+              )}
+            </div>
+            <div>
+              {t(
+                'Billing, license support & 14-day refund inquiries for unused/defective entitlements: support@tallynx.com · Legal: legal@tallynx.com.',
+                'สอบถามการชำระเงิน คีย์สิทธิ์ใช้งาน และการขอคืนเงินภายใน 14 วัน (กรณีสิทธิ์ยังไม่ได้ใช้งานหรือมีข้อบกพร่อง): support@tallynx.com · กฎหมาย: legal@tallynx.com'
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span>{t('Governed by TallyNX:', 'อยู่ภายใต้ข้อกำหนดของ TallyNX:')}</span>
+              {onOpenLegal ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn xs"
+                    onClick={() => onOpenLegal('terms')}
+                  >
+                    {t('Terms of Service', 'ข้อกำหนดการใช้งาน')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn xs"
+                    onClick={() => onOpenLegal('privacy')}
+                  >
+                    {t('Privacy Policy (PDPA/GDPR)', 'นโยบายความเป็นส่วนตัว (PDPA/GDPR)')}
+                  </button>
+                </>
+              ) : (
+                <span>{t('Terms of Service & Privacy Policy (PDPA/GDPR)', 'ข้อกำหนดการใช้งานและนโยบายความเป็นส่วนตัว (PDPA/GDPR)')}</span>
+              )}
+            </div>
           </div>
         </div>
       )}

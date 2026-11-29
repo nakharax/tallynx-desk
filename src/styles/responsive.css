@@ -1159,12 +1159,23 @@ html[data-theme="obsidian"] .workspace-subtab.is-active {
     position: static;
     box-shadow: none;
   }
-  /* Keep toast notifications cleanly above the mobile bottom navigation bar */
+  /* Keep toast notifications & consent banner cleanly above the mobile bottom navigation bar */
   .toast-stack {
     bottom: calc(var(--mob-nav-h) + var(--safe-bottom) + 10px);
     right: 10px;
     left: 10px;
     max-width: none;
+  }
+  .consent-banner {
+    left: 10px;
+    right: 10px;
+    bottom: calc(var(--mob-nav-h) + var(--safe-bottom) + 10px);
+    max-width: none;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .consent-banner-body {
+    flex: 1 1 220px;
   }
   /* Mobile workflow navigation and More disclosure */
   .fx-mobile-bottom-nav {

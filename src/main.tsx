@@ -4,6 +4,7 @@ import { SpeedInsights } from '@vercel/speed-insights/react';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { useConsentPreferences } from './utils/consentStorage.ts';
 import './index.css';
 
 const SENSITIVE_ANALYTICS_PARAMS = [
@@ -23,13 +24,23 @@ function sanitizeAnalyticsEvent(event: BeforeSendEvent): BeforeSendEvent {
   }
 }
 
+function ConsentGatedAnalytics() {
+  const consent = useConsentPreferences();
+  if (!consent.analytics) return null;
+  return (
+    <>
+      <Analytics beforeSend={sanitizeAnalyticsEvent} />
+      <SpeedInsights />
+    </>
+  );
+}
+
 const rootElement = document.getElementById('root');
 if (rootElement) {
   createRoot(rootElement).render(
     <ErrorBoundary>
       <App />
-      <Analytics beforeSend={sanitizeAnalyticsEvent} />
-      <SpeedInsights />
+      <ConsentGatedAnalytics />
     </ErrorBoundary>
   );
 }

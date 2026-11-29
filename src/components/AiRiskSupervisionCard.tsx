@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { Activity, ShieldCheck } from 'lucide-react';
+import { Activity, FlaskConical, Radio, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { auth } from '../services/firebase';
 import type { LiveChartTelemetry, MarketCandle } from '../types/ghr';
 import { deskText, type DeskLanguage } from '../utils/deskI18n';
@@ -18,8 +18,16 @@ import {
   type RiskSupervisionFallbackReason,
 } from '../utils/riskSupervisionReport';
 import { formatChartPrice, LIVE_CHART_SYMBOLS, LIVE_CHART_TIMEFRAMES, useLiveChartFeed } from '../utils/useLiveChartFeed';
-import { AI_MODEL_CATALOG, getActiveDeskAiStatus } from '../utils/aiProviderConfig';
+import {
+  AI_MODEL_CATALOG,
+  buildTwelveDataRequestHeaders,
+  getActiveDeskAiStatus,
+  isTwelveDataConnected,
+} from '../utils/aiProviderConfig';
 import { getDeskAiRequestHeaders, selectDeskAiCredential, useByokCredentials } from '../utils/byokStorage';
+import { computeLiveChartTelemetryFromCandles } from '../utils/marketplaceUtils';
+import { applyTickToCandles } from '../utils/realTickEngine';
+import { useRealTickStream } from '../hooks/useRealTickStream';
 import { AiAndDataKeysDialogButton } from './AiAndDataKeysCard';
 
 interface AiRiskSupervisionCardProps {
@@ -28,6 +36,8 @@ interface AiRiskSupervisionCardProps {
   portfolio?: QuantPortfolioInput;
   accountScope: string;
   platformAccessAllowed?: boolean;
+  mt5ApiKey?: string;
+  onOpenQuantLab?: () => void;
 }
 
 const OVERLAYS = [
@@ -383,16 +393,63 @@ export function AiRiskSupervisionCard({
   portfolio,
   accountScope,
   platformAccessAllowed = false,
+  mt5ApiKey,
+  onOpenQuantLab,
 }: AiRiskSupervisionCardProps) {
   const [uid, setUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
   useEffect(() => auth.onAuthStateChanged(user => setUid(user?.uid ?? null)), []);
+  const byok = useByokCredentials(uid);
+  const hasTwelveDataKey = isTwelveDataConnected(byok.twelveDataKey);
+  const marketHeaders = useMemo<Record<string, string>>(() => ({
+    ...buildTwelveDataRequestHeaders(byok.twelveDataKey),
+    ...(mt5ApiKey?.trim() ? { 'X-TallyNX-Api-Key': mt5ApiKey.trim() } : {}),
+  }), [byok.twelveDataKey, mt5ApiKey]);
+
   const {
     chartSymbol, setChartSymbol, chartTimeframe, setChartTimeframe, liveTelemetry, chartError, chartLoading,
-  } = useLiveChartFeed({ initialTimeframe, fetchStructureTf: false, pollIntervalMs: 30_000 });
+  } = useLiveChartFeed({
+    initialTimeframe,
+    fetchStructureTf: false,
+    pollIntervalMs: 30_000,
+    requestHeaders: marketHeaders,
+  });
   useEffect(() => { setChartTimeframe(initialTimeframe); }, [initialTimeframe, setChartTimeframe]);
+
+  const realTick = useRealTickStream({
+    symbol: chartSymbol,
+    timeframe: chartTimeframe,
+    enabled: true,
+    twelveDataKey: byok.twelveDataKey,
+    mt5ApiKey,
+  });
+
   const t = (en: string, th: string) => deskText(lang, en, th);
-  const feed = liveTelemetry?.symbol === chartSymbol && liveTelemetry.timeframe === chartTimeframe ? liveTelemetry : null;
-  const candles = useMemo(() => normalizeSupervisionCandles(feed?.candles ?? []).slice(-512), [feed]);
+  const rawFeed = liveTelemetry?.symbol === chartSymbol && liveTelemetry.timeframe === chartTimeframe ? liveTelemetry : null;
+
+  const candles = useMemo(() => {
+    const base = normalizeSupervisionCandles(rawFeed?.candles ?? []).slice(-512);
+    if (base.length > 0) {
+      return realTick.latestTick
+        ? applyTickToCandles(base, realTick.latestTick, chartTimeframe, 512)
+        : base;
+    }
+    const tickBuilt = normalizeSupervisionCandles(realTick.tickCandles).slice(-512);
+    return tickBuilt;
+  }, [rawFeed, realTick.latestTick, realTick.tickCandles, chartTimeframe]);
+
+  const feed = useMemo<LiveChartTelemetry | null>(() => {
+    if (rawFeed) return rawFeed;
+    if (candles.length > 0 && realTick.latestTick) {
+      return computeLiveChartTelemetryFromCandles(
+        chartSymbol,
+        chartTimeframe,
+        candles,
+        `${realTick.latestTick.source} (Live Tick Bars)`,
+      );
+    }
+    return null;
+  }, [rawFeed, candles, realTick.latestTick, chartSymbol, chartTimeframe]);
+
   const safePortfolio = useMemo(() => sanitizeQuantPortfolioInput(portfolio), [portfolio]);
   const snapshot = useMemo(() => candles.length
     ? computeQuantSupervisionSnapshot(chartSymbol, chartTimeframe, candles, safePortfolio) : null,
@@ -401,20 +458,38 @@ export function AiRiskSupervisionCard({
   const price = (value: number | null) => value === null ? '—' : formatChartPrice(value, chartSymbol);
   const money = (value: number | null) => value === null ? '—' : new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD' }).format(value);
   const metric = (value: number | null, suffix = '') => value === null ? '—' : value.toLocaleString(lang, { maximumFractionDigits: 2 }) + suffix;
+  const qm = snapshot?.quantMetrics;
+  const hurstText = !qm || qm.hurstExponent === null
+    ? '—'
+    : `${qm.hurstExponent.toFixed(2)} · ${
+        qm.hurstLabel === 'TRENDING'
+          ? t('Persistent Trend', 'แนวโน้มต่อเนื่อง')
+          : qm.hurstLabel === 'MEAN_REVERTING'
+            ? t('Mean-Reverting', 'เด้งกลับค่าเฉลี่ย')
+            : t('Random Walk', 'สุ่มไร้ทิศทาง')
+      }`;
+  const maxHistCount = qm?.returnHistogram.reduce((m, b) => Math.max(m, b.count), 0) || 1;
   const metrics = snapshot ? [
     { label: 'VWAP', value: price(snapshot.vwap) },
     { label: 'RSI14', value: metric(snapshot.rsi14) },
     { label: t('MACD Histogram', 'ฮิสโตแกรม MACD'), value: price(snapshot.macd.histogram) },
-    { label: t('BB Width %', 'ความกว้าง BB %'), value: metric(snapshot.bollinger.bandwidthPct, '%') },
-    { label: 'ATR14', value: price(snapshot.atr14) },
+    { label: t('BB Width % / Z-Score', 'BB Width % / Z-Score'), value: `${metric(snapshot.bollinger.bandwidthPct, '%')} (${metric(snapshot.bollinger.zScore, 'σ')})` },
+    { label: 'ATR14', value: price(snapshot.atr14),
+      detail: qm?.volPercentile !== null && qm?.volPercentile !== undefined
+        ? t(`Vol rank P${qm.volPercentile} · Sizing ×${qm.atrRiskMultiplier.toFixed(2)}`, `อันดับผันผวน P${qm.volPercentile} · ตัวคูณลอต ×${qm.atrRiskMultiplier.toFixed(2)}`)
+        : undefined },
     { label: t('Volatility regime', 'ภาวะความผันผวน'), value: snapshot.candleCount >= 20 || snapshot.volatilityRegime === 'HIGH_VOLATILITY'
       ? riskSupervisionRegimeLabel(snapshot.volatilityRegime, lang) : t('Provisional', 'เบื้องต้น'), regime: true },
     { label: t('Portfolio VaR (95%)', 'VaR พอร์ต (95%)'), value: money(snapshot.portfolioRiskAudit.var95Usd),
-      detail: t('One-day, equity-scaled proxy', 'ค่าประมาณหนึ่งวันเทียบมูลค่าสุทธิ') },
+      detail: qm?.cvar99Pct !== null && qm?.cvar99Pct !== undefined
+        ? t(`99% CVaR ES: ${qm.cvar99Pct.toFixed(2)}%`, `หางอ้วน 99% CVaR: ${qm.cvar99Pct.toFixed(2)}%`)
+        : t('One-day, equity-scaled proxy', 'ค่าประมาณหนึ่งวันเทียบมูลค่าสุทธิ') },
     { label: t('Daily DD proximity', 'การใช้วงเงินขาดทุนรายวัน'), value: metric(snapshot.portfolioRiskAudit.dailyDdUsedPct, '%'),
       detail: snapshot.portfolioRiskAudit.dailyDdBufferUsd === null ? undefined
         : t(`${money(snapshot.portfolioRiskAudit.dailyDdBufferUsd)} remaining`, `เหลือ ${money(snapshot.portfolioRiskAudit.dailyDdBufferUsd)}`) },
   ] : [];
+
+  const activeTick = realTick.latestTick;
 
   return (
     <section className="card risk-supervision" aria-label={t('AI Risk & Market Structure Supervision', 'การกำกับความเสี่ยงและโครงสร้างตลาดด้วย AI')}>
@@ -423,6 +498,12 @@ export function AiRiskSupervisionCard({
           {t('AI Risk & Market Structure Supervision', 'การกำกับความเสี่ยงและโครงสร้างตลาดด้วย AI')}
         </h2>
         <div className="risk-sv-market">
+          {onOpenQuantLab && (
+            <button type="button" className="btn xs primary" onClick={onOpenQuantLab}>
+              <FlaskConical size={13} aria-hidden="true" />
+              {t('Open Quant Lab (Monte Carlo)', 'เปิด Quant Lab (Monte Carlo)')}
+            </button>
+          )}
           <label>
             {t('Market', 'สินทรัพย์')}
             <select value={chartSymbol} onChange={event => setChartSymbol(event.target.value)}>
@@ -437,18 +518,95 @@ export function AiRiskSupervisionCard({
           </label>
         </div>
       </header>
+
+      {/* Strict Real-Tick Telemetry Tape */}
+      <div className="rt-tape" aria-label={t('Real-tick telemetry tape', 'แถบข้อมูลทิกจริง')}>
+        <div className="rt-tape-lead">
+          <span className="rt-tape-pill" data-status={realTick.status}>
+            <i aria-hidden="true" />
+            {realTick.status === 'LIVE'
+              ? 'STRICT REAL-TICK'
+              : realTick.status === 'CONNECTING'
+                ? t('CONNECTING', 'กำลังเชื่อมต่อ')
+                : t('AWAITING FEED', 'รอฟีดทางการ')}
+          </span>
+          <span className="rt-tape-provider">
+            <Radio size={13} aria-hidden="true" />
+            {activeTick?.source ?? feed?.source ?? t('Official feed required', 'ต้องใช้ฟีดข้อมูลทางการ')}
+          </span>
+        </div>
+        <div className="rt-tape-metrics mono">
+          <span className="rt-tape-kv">
+            <small>BID</small>
+            <strong>{activeTick ? formatChartPrice(activeTick.bid, chartSymbol) : '—'}</strong>
+          </span>
+          <span className="rt-tape-kv">
+            <small>ASK</small>
+            <strong>{activeTick ? formatChartPrice(activeTick.ask, chartSymbol) : '—'}</strong>
+          </span>
+          <span className="rt-tape-kv">
+            <small>{t('SPREAD', 'สเปรด')}</small>
+            <strong>{activeTick ? `${activeTick.spreadPips.toFixed(1)} pips` : '—'}</strong>
+          </span>
+          <span className="rt-tape-kv">
+            <small>{t('RATE', 'ความเร็ว')}</small>
+            <strong>{realTick.status === 'LIVE' ? `${realTick.ticksPerSec.toFixed(1)}/s` : '—'}</strong>
+          </span>
+        </div>
+        {!hasTwelveDataKey && chartSymbol !== 'BTCUSD' && (
+          <div className="rt-tape-action">
+            <AiAndDataKeysDialogButton
+              uid={uid}
+              lang={lang}
+              statusScope="twelvedata"
+              buttonLabel={t('BYOK Keys (Twelve Data)', 'คีย์ BYOK (Twelve Data)')}
+            />
+          </div>
+        )}
+      </div>
+
       {!feed || !snapshot ? (
-        <p className="risk-sv-status" role="status">
-          {chartError ? t('Candle feed unavailable. Waiting for the next update.', 'ดึงข้อมูลแท่งราคาไม่ได้ กำลังรออัปเดตครั้งถัดไป')
-            : chartLoading || !feed ? t('Loading candle history…', 'กำลังโหลดข้อมูลแท่งราคา…')
-              : t('The feed returned no valid candles.', 'ไม่พบข้อมูลแท่งราคาที่ใช้ได้')}
-        </p>
+        realTick.status === 'AWAITING_FEED' ? (
+          <div className="rt-tape-callout" role="status">
+            <div className="rt-tape-callout-copy">
+              <strong>
+                <ShieldAlert size={15} aria-hidden="true" />
+                {t(
+                  `Strict Real-Tick Mode — Official Feed Required for ${chartSymbol}`,
+                  `โหมด Strict Real-Tick — ต้องเชื่อมต่อฟีดทางการสำหรับ ${chartSymbol}`
+                )}
+              </strong>
+              <p>
+                {t(
+                  'Yahoo Finance and scraping proxies are permanently disabled to guarantee institutional real-tick integrity. Connect a personal Twelve Data BYOK key (WebSocket + 120-bar OHLCV) or push live ticks from your MT5 Live Bridge.',
+                  'ปิดการดึงข้อมูลจาก Yahoo Finance และพร็อกซีที่ไม่เป็นทางการถาวรเพื่อความถูกต้องระดับสถาบัน กรุณาเชื่อมต่อคีย์ Twelve Data BYOK ส่วนตัว (WebSocket + แท่งเทียน 120 แท่ง) หรือส่งทิกสดจาก MT5 Live Bridge'
+                )}
+              </p>
+            </div>
+            <AiAndDataKeysDialogButton
+              uid={uid}
+              lang={lang}
+              statusScope="twelvedata"
+              buttonLabel={t('Open BYOK Keys (Twelve Data)', 'เปิดคีย์ BYOK (Twelve Data)')}
+            />
+          </div>
+        ) : (
+          <p className="risk-sv-status" role="status">
+            {chartLoading || realTick.status === 'CONNECTING'
+              ? t('Connecting strict real-tick feed…', 'กำลังเชื่อมต่อฟีดทิกจริง…')
+              : chartError
+                ? t('Waiting for official real ticks to build live candles…', 'กำลังรอทิกจริงจากแหล่งทางการเพื่อสร้างแท่งเทียนสด…')
+                : t('The feed returned no valid candles.', 'ไม่พบข้อมูลแท่งราคาที่ใช้ได้')}
+          </p>
+        )
       ) : (
         <>
           <p className="risk-sv-feed mono">
-            {feed.source} · {snapshot.candleCount} {t('candles', 'แท่ง')} · {chartError || feed.staleCache
-              ? t('Showing the last available feed', 'แสดงข้อมูลล่าสุดที่มี')
-              : t('Feed updated', 'อัปเดตเมื่อ')}{' '}
+            {feed.source} · {snapshot.candleCount} {t('candles', 'แท่ง')} · {!rawFeed
+              ? t('Building live real-tick bars (add Twelve Data BYOK for 120-bar history)', 'กำลังสร้างแท่งจากทิกจริงสด (เพิ่มคีย์ Twelve Data BYOK เพื่อดูย้อนหลัง 120 แท่ง)')
+              : chartError || feed.staleCache
+                ? t('Showing the last available feed', 'แสดงข้อมูลล่าสุดที่มี')
+                : t('Feed updated', 'อัปเดตเมื่อ')}{' '}
             <time dateTime={feed.fetchedAt}>{new Date(feed.fetchedAt).toLocaleTimeString(lang, { timeZone: 'Asia/Bangkok', hour12: false })} ICT</time>
           </p>
           <SupervisionChart key={marketKey} candles={candles} snapshot={snapshot} lang={lang} />
@@ -461,6 +619,76 @@ export function AiRiskSupervisionCard({
               </div>
             ))}
           </dl>
+
+          {/* Institutional Quant Microstructure & Tail-Risk Strip */}
+          {qm && (
+            <section className="ql-micro-panel" aria-label={t('Institutional tail-risk & microstructure metrics', 'ตัวชี้วัดโครงสร้างตลาดและความเสี่ยงหางอ้วน')}>
+              <div className="ql-micro-grid">
+                <div>
+                  <span className="ql-micro-label">{t('Hurst Exponent (H)', 'ดัชนี Hurst (H)')}</span>
+                  <strong className="mono">{hurstText}</strong>
+                </div>
+                <div>
+                  <span className="ql-micro-label">{t('Garman-Klass Annual Vol', 'ความผันผวน Garman-Klass')}</span>
+                  <strong className="mono">
+                    {metric(qm.garmanKlassVolAnnualPct, '%')}
+                    {qm.closeVolAnnualPct !== null ? ` (${t('Close', 'ปิด')}: ${qm.closeVolAnnualPct.toFixed(1)}%)` : ''}
+                  </strong>
+                </div>
+                <div>
+                  <span className="ql-micro-label">{t('1D Tail CVaR (95% / 99%)', 'CVaR หางอ้วน 1 วัน (95% / 99%)')}</span>
+                  <strong className="mono">
+                    {metric(qm.cvar95Pct, '%')} / {metric(qm.cvar99Pct, '%')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="ql-micro-label">{t('Skewness / Excess Kurtosis', 'ความเบ้ / หางอ้วน Kurtosis')}</span>
+                  <strong className="mono" data-tone={qm.excessKurtosis !== null && qm.excessKurtosis >= 3 ? 'down' : undefined}>
+                    {metric(qm.skewness)} / {metric(qm.excessKurtosis)}
+                    {qm.excessKurtosis !== null && qm.excessKurtosis >= 3 ? ` · ${t('Fat Tails', 'หางอ้วนสูง')}` : ''}
+                  </strong>
+                </div>
+                <div>
+                  <span className="ql-micro-label">{t('ATR-Adaptive Sizing Multiplier', 'ตัวคูณปรับขนาดลอตตาม ATR')}</span>
+                  <strong className="mono" data-tone={qm.atrRiskMultiplier < 1 ? 'mid' : 'up'}>
+                    ×{qm.atrRiskMultiplier.toFixed(2)} {qm.atrRiskMultiplier < 1 ? t('(Throttle risk)', '(ลดขนาดเสี่ยง)') : t('(Nominal)', '(ปกติ)')}
+                  </strong>
+                </div>
+              </div>
+
+              {qm.returnHistogram.length > 0 && (
+                <div className="ql-hist-box">
+                  <div className="ql-hist-head">
+                    <span>{t('Bar Return Distribution & Left-Tail VaR / CVaR Zones', 'การกระจายผลตอบแทนรายแท่ง & โซนความเสี่ยงหางซ้าย VaR / CVaR')}</span>
+                    <span className="ql-hist-legend mono">
+                      <i data-tail="99" /> 99% CVaR · <i data-tail="95" /> 95% VaR · <i data-tail="0" /> {t('Core', 'ปกติ')}
+                    </span>
+                  </div>
+                  <svg className="ql-hist-svg" viewBox="0 0 280 54" preserveAspectRatio="none" aria-hidden="true">
+                    {qm.returnHistogram.map((bin, idx) => {
+                      const barH = Math.max(2, (bin.count / maxHistCount) * 46);
+                      const w = 280 / qm.returnHistogram.length - 2;
+                      const xPos = idx * (280 / qm.returnHistogram.length) + 1;
+                      const tail = bin.isTail99 ? '99' : bin.isTail95 ? '95' : '0';
+                      return (
+                        <rect
+                          key={idx}
+                          className="ql-hist-bar"
+                          data-tail={tail}
+                          x={xPos}
+                          y={52 - barH}
+                          width={w}
+                          height={barH}
+                          rx={1.5}
+                        />
+                      );
+                    })}
+                  </svg>
+                </div>
+              )}
+            </section>
+          )}
+
           <SupervisionAudit key={JSON.stringify([marketKey, lang, accountScope, Boolean(safePortfolio), uid])}
             feed={feed} candles={candles} snapshot={snapshot} portfolio={safePortfolio} lang={lang} uid={uid}
             platformAccessAllowed={platformAccessAllowed} />

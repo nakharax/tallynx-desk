@@ -5859,3 +5859,174 @@ html[data-theme="obsidian"] .fx-modal-overlay::backdrop { background: rgb(0 0 0 
   .prop-audit-row dd:last-child { grid-column: 2; grid-row: 1; }
 }
 
+/* BYOK Telegram Bot & Browser Alerts */
+.tg-alerts-stack { display: flex; flex-direction: column; gap: 14px; }
+.tg-alerts-card { display: flex; flex-direction: column; gap: 12px; }
+.tg-alerts-sub { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--text-secondary); }
+.tg-setup-steps {
+  margin: 0;
+  padding: 10px 14px 10px 28px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card-inner);
+  background: var(--bento-inset);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tg-creds-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+.tg-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tg-field-label { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.tg-secret-row { display: flex; gap: 6px; align-items: center; }
+.tg-secret-row .inp { flex: 1 1 auto; min-width: 0; }
+.tg-field-error { font-size: 11.5px; color: var(--rose-ink); }
+.tg-actions-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tg-toggle-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.tg-feedback {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-card-inner);
+  border: 1px solid var(--border-color);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.tg-feedback[data-tone="ok"] {
+  border-color: color-mix(in srgb, var(--emerald, #16a34a) 45%, transparent);
+  color: var(--emerald-ink);
+  background: color-mix(in srgb, var(--emerald, #16a34a) 8%, transparent);
+}
+.tg-feedback[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--rose-ink, #e11d48) 45%, transparent);
+  color: var(--rose-ink);
+  background: color-mix(in srgb, var(--rose-ink, #e11d48) 8%, transparent);
+}
+.tg-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 10px;
+}
+.tg-rule-tile {
+  padding: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card-inner);
+  background: var(--bento-inset);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tg-rule-desc { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
+.tg-threshold-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.tg-threshold-row label { display: inline-flex; align-items: center; gap: 6px; }
+.tg-cooldown-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+.tg-privacy-note { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; }
+.tg-log-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.tg-log-item {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: var(--radius-card-inner);
+  border: 1px solid var(--border-color);
+  background: var(--bento-inset);
+  font-size: 11.5px;
+}
+.tg-log-time { color: var(--text-muted); }
+.tg-log-channel {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.tg-log-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.tg-log-item[data-ok="true"] .tg-log-status { color: var(--emerald-ink); font-weight: 600; }
+.tg-log-item[data-ok="false"] .tg-log-status { color: var(--rose-ink); font-weight: 600; }
+@media (max-width: 600px) {
+  .tg-log-item { grid-template-columns: auto minmax(0, 1fr); }
+}
+.tg-hud-preview {
+  padding: 10px 12px;
+  border-radius: var(--radius-card-inner);
+  border: 1px solid var(--border-color);
+  background: var(--bento-inset);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+.tg-commands-cheatsheet {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: var(--radius-card-inner);
+  border: 1px solid var(--border-color);
+  background: var(--bento-inset);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.tg-commands-cheatsheet code {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* ========================================================================= */
+/* PDPA / GDPR PRIVACY & TELEMETRY CONSENT BANNER                            */
+/* ========================================================================= */
+.consent-banner {
+  position: fixed;
+  left: 82px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 65;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 12px 16px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--bg-surface-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.consent-banner-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 320px;
+  min-width: 0;
+}

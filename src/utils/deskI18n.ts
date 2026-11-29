@@ -197,6 +197,7 @@ export const DESK_I18N: Record<
       mall: string;
       more: string;
       aiRisk: string;
+      quantLab: string;
       comexBridge: string;
       autopsy: string;
       analysis: string;
@@ -209,7 +210,7 @@ export const DESK_I18N: Record<
       propRules: string;
       settings: string;
     };
-    settingsTabs: Record<'display' | 'keys' | 'accounts' | 'sync', string>;
+    settingsTabs: Record<'display' | 'keys' | 'alerts' | 'accounts' | 'sync', string>;
     topbar: {
       accounts: string;
       addPort: string;
@@ -317,6 +318,7 @@ export const DESK_I18N: Record<
     pageTitles: {
       desk: string;
       aiRisk: string;
+      quantLab: string;
       comexBridge: string;
       autopsy: string;
       liveChart: string;
@@ -341,6 +343,7 @@ export const DESK_I18N: Record<
       mall: 'Mall',
       more: 'More',
       aiRisk: 'AI Risk',
+      quantLab: 'Quant Lab',
       comexBridge: 'COMEX Bridge',
       autopsy: 'Autopsy',
       analysis: 'Analysis',
@@ -353,7 +356,7 @@ export const DESK_I18N: Record<
       propRules: 'PropRules',
       settings: 'Settings',
     },
-    settingsTabs: { display: 'Display', keys: 'AI & Keys', accounts: 'Accounts', sync: 'Sync' },
+    settingsTabs: { display: 'Display', keys: 'AI & Keys', alerts: 'Alerts', accounts: 'Accounts', sync: 'Sync' },
     topbar: {
       accounts: 'Accounts',
       addPort: '+ Port',
@@ -462,6 +465,7 @@ export const DESK_I18N: Record<
     pageTitles: {
       desk: 'Desk',
       aiRisk: 'AI Risk',
+      quantLab: 'Quant Lab',
       comexBridge: 'COMEX Bridge',
       autopsy: 'Challenge Autopsy',
       liveChart: 'Live Chart',
@@ -485,6 +489,7 @@ export const DESK_I18N: Record<
       mall: 'มอลล์',
       more: 'เพิ่มเติม',
       aiRisk: 'ความเสี่ยง AI',
+      quantLab: 'Quant Lab',
       comexBridge: 'สะพานข้อมูล COMEX',
       autopsy: 'วิเคราะห์ย้อนหลัง',
       analysis: 'วิเคราะห์',
@@ -497,7 +502,7 @@ export const DESK_I18N: Record<
       propRules: 'กฎกองทุน',
       settings: 'ตั้งค่า',
     },
-    settingsTabs: { display: 'การแสดงผล', keys: 'AI และคีย์', accounts: 'บัญชี', sync: 'การซิงก์' },
+    settingsTabs: { display: 'การแสดงผล', keys: 'AI และคีย์', alerts: 'การแจ้งเตือน', accounts: 'บัญชี', sync: 'การซิงก์' },
     topbar: {
       accounts: 'พอร์ต',
       addPort: '+ พอร์ต',
@@ -606,6 +611,7 @@ export const DESK_I18N: Record<
     pageTitles: {
       desk: 'หน้าหลัก',
       aiRisk: 'ประเมินความเสี่ยงด้วย AI',
+      quantLab: 'ห้องปฏิบัติการ Quant',
       comexBridge: 'สะพานข้อมูล COMEX',
       autopsy: 'วิเคราะห์พอร์ตสอบย้อนหลัง',
       liveChart: 'กราฟสด',

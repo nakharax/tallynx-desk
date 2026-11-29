@@ -109,6 +109,7 @@ import {
   getOfflineQueueItems,
   getRecentSnapshots,
   getStorageScopeId,
+  IDB_NAME,
   loadLocalState,
   loadWorkspaceFromIndexedDB,
   saveLocalState,
@@ -119,6 +120,7 @@ import {
   auth,
   consumeGoogleRedirectResult,
   db,
+  deleteFirebaseUserAccount,
   fetchOrInitEntitlement,
   formatFirebaseAuthError,
   handleFirestoreError,
@@ -139,6 +141,9 @@ import { WorkspaceSidebar, type WorkspacePillar } from './components/WorkspaceSi
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NewsBlackoutRadar } from './components/NewsBlackoutRadar';
 import { WorkspaceBrandingForm } from './components/WorkspaceBrandingForm';
+import { ConsentBanner } from './components/ConsentBanner';
+import { LegalCenterModal, type LegalTabId } from './components/LegalCenterModal';
+import { resetConsentPreferences } from './utils/consentStorage';
 import type { Mt5ReadOnlySyncRequest } from './components/TradeJournalSection';
 import type { MallEntry } from './components/CommunityMallSection';
 import type { SettingsTab } from './components/SettingsPageSection';
@@ -200,6 +205,9 @@ const TradingViewChartSection = React.lazy(() =>
 const AiRiskSupervisionCard = React.lazy(() =>
   import('./components/AiRiskSupervisionCard').then((m) => ({ default: m.AiRiskSupervisionCard }))
 );
+const QuantLabPanel = React.lazy(() =>
+  import('./components/QuantLabPanel').then((m) => ({ default: m.QuantLabPanel }))
+);
 const ComexBridgePanel = React.lazy(() =>
   import('./components/ComexBridgePanel').then((m) => ({ default: m.ComexBridgePanel }))
 );
@@ -218,6 +226,7 @@ import {
   detectBehavioralGuardrails,
   resolveTelemetryStreamMode,
 } from './utils/realtimeGuardrails';
+import { useDeskAlerts } from './hooks/useDeskAlerts';
 import type { QuantPortfolioInput } from './utils/quantSupervisionEngine';
 import { findMatchingPropFirm } from './utils/propFirmCatalog';
 import {
@@ -266,7 +275,7 @@ function getDeskPillar(section: string): DeskPillar {
   if (section === 'sec-mall' || section === 'sec-marketplace') return 'mall';
   if (section === 'sec-accounts') return 'desk';
   if (section === 'calculator-root' || section === 'desk-cards-root' || section === 'tv-chart-root') return 'plan';
-  if (section === 'sec-quant-risk' || section === 'sec-comex-bridge') return 'quant';
+  if (section === 'sec-quant-risk' || section === 'sec-quant-lab' || section === 'sec-comex-bridge') return 'quant';
   if (section === 'sec-review-autopsy' || section === 'journal-root') return 'review';
   if (section === 'sec-proprules') return 'rules';
   return 'settings';
@@ -459,6 +468,7 @@ export default function App() {
   );
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTabId | null>(null);
 
   useEffect(() => {
     const onGlobalKey = (event: KeyboardEvent) => {
@@ -2924,6 +2934,8 @@ export default function App() {
       ? ui.pageTitles.twelveGate
       : activeNavSection === 'sec-quant-risk'
       ? ui.pageTitles.aiRisk
+      : activeNavSection === 'sec-quant-lab'
+      ? ui.pageTitles.quantLab
       : activeNavSection === 'sec-comex-bridge'
       ? ui.pageTitles.comexBridge
       : activeNavSection === 'sec-review-autopsy'
@@ -2947,7 +2959,15 @@ export default function App() {
 
   const today = getBangkokIsoDate();
   const isMallPage = activeNavSection === 'sec-mall';
-  const mallHandle = currentUser?.email ? '@' + currentUser.email.split('@')[0].normalize('NFKC').toLowerCase().slice(0, 39) : ssoMallHandle ?? guestMallHandle;
+  const mallHandle = currentUser
+    ? '@' +
+      ((currentUser.displayName?.trim() || `trader_${currentUser.uid.slice(0, 6)}`)
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 39) || `trader_${currentUser.uid.slice(0, 6)}`)
+    : ssoMallHandle ?? guestMallHandle;
   const mallCalculator = useMemo(() => isMallPage ? getActiveCalculator(state) : undefined, [isMallPage, state]);
   const mallBlueprint = useMemo<MallSetupBlueprint | undefined>(() => {
     if (!mallCalculator) return undefined;
@@ -3340,6 +3360,137 @@ export default function App() {
     updatePilotPorts,
   ]);
 
+  const parsedLiveLastSyncMs = liveMonitorState.lastSyncAt ? Date.parse(liveMonitorState.lastSyncAt) : NaN;
+  const liveFeedForAlerts = useMemo(
+    () => ({
+      provider: liveMonitorState.provider,
+      connected: liveMonitorState.connected,
+      reconnectRequired: liveMonitorState.reconnectRequired,
+      error: liveMonitorState.error,
+      floatingPnlUsd: liveMonitorState.floatingPnl ?? floatingPnlUsd,
+      lastSyncAt: Number.isFinite(parsedLiveLastSyncMs) ? parsedLiveLastSyncMs : null,
+    }),
+    [
+      liveMonitorState.provider,
+      liveMonitorState.connected,
+      liveMonitorState.reconnectRequired,
+      liveMonitorState.error,
+      liveMonitorState.floatingPnl,
+      floatingPnlUsd,
+      parsedLiveLastSyncMs,
+    ],
+  );
+
+  const telegramDeskSnapshot = useMemo(() => {
+    const accounts = Object.values(state.accounts).slice(0, 8).map((port) => {
+      const isActive = port.id === state.activePort;
+      const portTrades = state.journal.filter((tr) => tr.port === port.id);
+      const realizedAll = portTrades.reduce((sum, tr) => sum + (Number(tr.pnlUsd) || 0), 0);
+      const realizedToday = portTrades
+        .filter((tr) => tr.date === today)
+        .reduce((sum, tr) => sum + (Number(tr.pnlUsd) || 0), 0);
+      const initial = Math.max(100, Number(port.initial || 10000));
+      const balanceUsd = isActive && liveMonitorState.balance !== null
+        ? liveMonitorState.balance
+        : +(initial + realizedAll).toFixed(2);
+      const floatUsd = isActive ? (liveMonitorState.floatingPnl ?? floatingPnlUsd) : 0;
+      const equityUsd = isActive && liveMonitorState.equity !== null
+        ? liveMonitorState.equity
+        : +(balanceUsd + floatUsd).toFixed(2);
+      const dailyLossLimitUsd = isActive && liveMonitorState.provider !== 'NONE'
+        ? liveMonitorState.dailyLossLimitUsd
+        : +(initial * 0.05).toFixed(2);
+      const netToday = realizedToday + floatUsd;
+      const dailyLossUsedUsd = isActive && liveMonitorState.dailyLossUsedUsd !== null
+        ? liveMonitorState.dailyLossUsedUsd
+        : +(netToday < 0 ? Math.abs(netToday) : 0).toFixed(2);
+      const dailyDdPct = +((dailyLossUsedUsd / initial) * 100).toFixed(2);
+      const overallLossUsd = Math.max(0, initial - equityUsd);
+      const overallDdPct = +((overallLossUsd / initial) * 100).toFixed(2);
+      const provider: 'NONE' | 'LIVE_BRIDGE' | 'FUNDEDNEXT_MCP' =
+        port.syncProvider === 'FUNDEDNEXT_MCP'
+          ? 'FUNDEDNEXT_MCP'
+          : port.syncProvider === 'LIVE_BRIDGE'
+            ? 'LIVE_BRIDGE'
+            : 'NONE';
+      const syncMeta = liveSyncMetaByPort[port.id];
+      const bridgeSyncedAt = liveBridgeByPort[port.id]?.data?.syncedAt;
+      const rawSyncIso = isActive
+        ? liveMonitorState.lastSyncAt
+        : syncMeta?.lastSyncAt ?? bridgeSyncedAt ?? port.lastMt5SyncAt ?? null;
+      const syncMs = rawSyncIso ? Date.parse(rawSyncIso) : NaN;
+      const sparklineValues =
+        isActive && activeTelemetrySeries.length >= 2
+          ? activeTelemetrySeries.slice(-12).map((pt) => pt.equity)
+          : undefined;
+
+      return {
+        portId: port.id,
+        accountName: port.name || port.id,
+        accountNumber: port.login || undefined,
+        brokerName: port.brokerName,
+        firmId: isActive ? activeFirmId : findMatchingPropFirm(port.name, port.brokerName, port.brokerServer)?.id,
+        balanceUsd,
+        equityUsd,
+        floatingPnlUsd: floatUsd,
+        dailyDdPct,
+        dailyDdLimitPct: +((dailyLossLimitUsd / initial) * 100).toFixed(2),
+        overallDdPct,
+        overallDdLimitPct: 10,
+        dailyLossUsedUsd,
+        dailyLossLimitUsd,
+        provider,
+        connected: isActive ? liveMonitorState.connected : Boolean(provider !== 'NONE' && Number.isFinite(syncMs)),
+        reconnectRequired: isActive ? liveMonitorState.reconnectRequired : false,
+        lastSyncAtMs: Number.isFinite(syncMs) ? syncMs : null,
+        sparklineValues,
+        activeAlertsCount: isActive ? behavioralAlerts.length : 0,
+      };
+    });
+
+    return {
+      accounts,
+      activePortId: state.activePort,
+      lang: deskLang,
+      privacyMasked: state.privacyMasked,
+      updatedAtMs: Date.now(),
+    };
+  }, [
+    state.accounts,
+    state.activePort,
+    state.journal,
+    state.privacyMasked,
+    today,
+    deskLang,
+    activeFirmId,
+    activeTelemetrySeries,
+    behavioralAlerts.length,
+    floatingPnlUsd,
+    liveBridgeByPort,
+    liveMonitorState,
+    liveSyncMetaByPort,
+  ]);
+
+  const deskAlerts = useDeskAlerts({
+    uid: firebaseUid,
+    onGetIdToken: getPilotIdToken,
+    lang: deskLang,
+    accountName: activePort?.name || state.activePort || 'Desk',
+    portId: state.activePort,
+    todayIso: today,
+    firmId: activeFirmId,
+    dailyDrawdownUsedPct: telemetry.dailyDrawdownUsedPct,
+    dailyDrawdownUsedUsd: liveMonitorState.dailyLossUsedUsd ?? telemetry.dailyDrawdownUsedUsd,
+    dailyDrawdownLimitUsd:
+      liveMonitorState.provider === 'NONE'
+        ? telemetry.dailyDrawdownLimitUsd
+        : liveMonitorState.dailyLossLimitUsd,
+    behavioralAlerts,
+    liveFeed: liveFeedForAlerts,
+    privacyMasked: state.privacyMasked,
+    snapshot: telegramDeskSnapshot,
+  });
+
   const showRiskSupervisionPortfolio = Boolean(activePort) && !state.privacyMasked &&
     canFallbackToUsdWorkspace(liveMonitorState.currency) && canFallbackToUsdWorkspace(shieldCurrency);
   const riskSupervisionPortfolio = useMemo<QuantPortfolioInput | undefined>(() => {
@@ -3639,6 +3790,89 @@ export default function App() {
         );
         addToast('Default accounts restored. Your previous workspace is available in Snapshots.', 'รีเซ็ตพอร์ตเป็นค่าเริ่มต้นแล้ว กู้คืนข้อมูลเดิมได้จากจุดบันทึก');
       }}
+      onEraseAccountAndData={async () => {
+        const user = auth.currentUser;
+        if (user) {
+          try {
+            const token = await user.getIdToken();
+            await fetch('/api/account/erase', {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${token}` },
+              cache: 'no-store',
+              redirect: 'error',
+              signal: AbortSignal.timeout(12_000),
+            });
+          } catch {
+            // Continue clearing local data and Firebase auth even if network is degraded.
+          }
+        }
+
+        try {
+          window.localStorage.clear();
+          window.sessionStorage.clear();
+        } catch {
+          // Ignore storage errors in restricted modes.
+        }
+        try {
+          await new Promise<void>((resolve) => {
+            if (typeof window === 'undefined' || !window.indexedDB) {
+              resolve();
+              return;
+            }
+            const req = window.indexedDB.deleteDatabase(IDB_NAME);
+            req.onsuccess = () => resolve();
+            req.onerror = () => resolve();
+            req.onblocked = () => resolve();
+          });
+        } catch {
+          // Ignore IndexedDB deletion errors.
+        }
+
+        if (user) {
+          try {
+            await deleteFirebaseUserAccount(user);
+            setEntitlement(null);
+            setIsClaimAdmin(false);
+          } catch (err) {
+            const code =
+              typeof err === 'object' && err !== null && 'code' in err
+                ? String((err as { code?: unknown }).code || '')
+                : '';
+            if (code === 'auth/requires-recent-login') {
+              const msg = t(
+                'Server telemetry and local browser data were cleared, but Firebase requires a recent sign-in to delete your Auth account. Sign out, sign back in with Google, and retry — or email privacy@tallynx.com.',
+                'ล้างข้อมูลบนเซิร์ฟเวอร์และในเบราว์เซอร์แล้ว แต่ Firebase ต้องการการเข้าสู่ระบบล่าสุดเพื่อลบบัญชี Auth กรุณาออกจากระบบ เข้าสู่ระบบ Google ใหม่แล้วกดลบอีกครั้ง หรือติดต่อ privacy@tallynx.com'
+              );
+              addToast(msg, undefined, deskLang);
+              return { ok: false, requiresRecentLogin: true, message: msg };
+            }
+            const fallbackMsg = t(
+              'Local and server cache data were cleared, but Firebase account deletion could not complete. Please contact privacy@tallynx.com for full erasure (including admin-locked billing records).',
+              'ล้างข้อมูลในเครื่องและแคชเซิร์ฟเวอร์แล้ว แต่ไม่สามารถลบบัญชี Firebase ได้ในขณะนี้ กรุณาติดต่อ privacy@tallynx.com เพื่อดำเนินการลบครบถ้วน (รวมถึงข้อมูลใบอนุญาต/การชำระเงิน)'
+            );
+            addToast(fallbackMsg, undefined, deskLang);
+            return { ok: false, message: fallbackMsg };
+          }
+        }
+
+        setSnapshots([]);
+        setShowAccountsDrawer(false);
+        commitWorkspaceChange(
+          (prev) =>
+            createCleanWorkspaceState({
+              theme: prev.theme,
+              thbRate: prev.thbRate,
+              showDbManager: false,
+            }),
+          { snapshotReason: 'PDPA/GDPR Account Erasure' }
+        );
+        const doneMsg = t(
+          'Account, cloud workspace, Telegram pairing/snapshots, and local browser data erased. For admin-locked billing records, email privacy@tallynx.com.',
+          'ลบบัญชี ข้อมูลคลาวด์ การผูก/สแนปช็อต Telegram และข้อมูลในเบราว์เซอร์เรียบร้อยแล้ว หากต้องการลบประวัติใบอนุญาตที่ผู้ดูแลระบบล็อกไว้ โปรดติดต่อ privacy@tallynx.com'
+        );
+        addToast(doneMsg, undefined, deskLang);
+        return { ok: true, message: doneMsg };
+      }}
     />
   );
 
@@ -3656,6 +3890,7 @@ export default function App() {
     ],
     quant: [
       { id: 'sec-quant-risk', label: ui.nav.aiRisk },
+      { id: 'sec-quant-lab', label: ui.nav.quantLab },
       { id: 'sec-comex-bridge', label: ui.nav.comexBridge },
     ],
     review: [
@@ -4302,6 +4537,7 @@ export default function App() {
                     }}
                     onEntitlementUpdated={(next) => setEntitlement(next)}
                     onNotify={(msg) => addToast(msg, undefined, deskLang)}
+                    onOpenLegal={(tab) => setLegalModalTab(tab)}
                   />
               </DeskDialog>
             )}
@@ -4363,6 +4599,8 @@ export default function App() {
               <TradingViewChartSection
                 deskTheme={deskTheme}
                 lang={deskLang}
+                uid={firebaseUid}
+                mt5ApiKey={activePort?.syncProvider === 'LIVE_BRIDGE' ? activePort.tredynApiKey?.trim() || undefined : undefined}
                 onOpenAiRisk={() => handleSwitchPage('sec-quant-risk')}
                 onOpenComex={() => handleSwitchPage('sec-comex-bridge')}
               />
@@ -4376,6 +4614,28 @@ export default function App() {
                   portfolio={state.privacyMasked ? undefined : riskSupervisionPortfolio}
                   accountScope={state.activePort}
                   platformAccessAllowed={platformAiAccessAllowed}
+                  mt5ApiKey={activePort?.syncProvider === 'LIVE_BRIDGE' ? activePort.tredynApiKey?.trim() || undefined : undefined}
+                  onOpenQuantLab={() => handleSwitchPage('sec-quant-lab')}
+                />
+              </div>
+            )}
+            {activeNavSection === 'sec-quant-lab' && (
+              <div id="sec-quant-lab" className="quant-workspace">
+                <QuantLabPanel
+                  lang={deskLang}
+                  accountName={activePort?.name || state.activePort || 'Desk'}
+                  activePort={state.activePort}
+                  journal={state.journal}
+                  equityUsd={liveMonitorState.equity ?? telemetry.equity}
+                  dailyLossLimitUsd={
+                    liveMonitorState.provider === 'NONE'
+                      ? telemetry.dailyDrawdownLimitUsd
+                      : liveMonitorState.dailyLossLimitUsd
+                  }
+                  dailyLossUsedUsd={liveMonitorState.dailyLossUsedUsd ?? telemetry.dailyDrawdownUsedUsd}
+                  privacyMasked={state.privacyMasked}
+                  telegramConfig={deskAlerts.config}
+                  onOpenAlertsSettings={() => handleOpenSettings('alerts')}
                 />
               </div>
             )}
@@ -5018,6 +5278,7 @@ export default function App() {
                 mt5ConfiguredCount={brokerConnectionCounts.mt5Configured}
                 fundedNextConnectedCount={brokerConnectionCounts.fundedNextConnected}
                 fundedNextReconnectCount={brokerConnectionCounts.fundedNextReconnect}
+                deskAlerts={deskAlerts}
               />
             )}
           </React.Suspense>
@@ -5069,6 +5330,63 @@ export default function App() {
               />
             </React.Suspense>
           )}
+          <footer
+            aria-label={t('Legal and privacy links', 'ลิงก์กฎหมายและความเป็นส่วนตัว')}
+            style={{
+              marginTop: '24px',
+              padding: '12px 4px 20px',
+              borderTop: '1px solid var(--border-color)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px 16px',
+              fontSize: '11.5px',
+              color: 'var(--text-muted)',
+            }}
+          >
+            <span>
+              {t(
+                'TallyNX Desk · Non-Custodial Risk & Analytics Software · Not Financial Advice',
+                'TallyNX Desk · ซอฟต์แวร์วิเคราะห์ความเสี่ยงแบบ Non-Custodial · ไม่ใช่คำแนะนำการลงทุน'
+              )}
+            </span>
+            <nav style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('terms')}
+                style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 'inherit', textDecoration: 'underline' }}
+              >
+                {t('Terms', 'ข้อกำหนด')}
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('privacy')}
+                style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 'inherit', textDecoration: 'underline' }}
+              >
+                {t('Privacy', 'ความเป็นส่วนตัว')}
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('risk')}
+                style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 'inherit', textDecoration: 'underline' }}
+              >
+                {t('Risk & Trademarks', 'ความเสี่ยงและเครื่องหมายการค้า')}
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => {
+                  resetConsentPreferences();
+                }}
+                style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 'inherit', textDecoration: 'underline' }}
+              >
+                {t('Cookie Settings', 'ตั้งค่าคุกกี้')}
+              </button>
+            </nav>
+          </footer>
           </main>
           {showRightDock && (
             <React.Suspense fallback={null}>
@@ -5178,6 +5496,18 @@ export default function App() {
           lang={deskLang}
           activePillar={activePillar}
           onNavigate={handleNavigatePillar}
+        />
+
+        <ConsentBanner
+          lang={deskLang}
+          onOpenPrivacy={() => setLegalModalTab('privacy')}
+        />
+
+        <LegalCenterModal
+          open={legalModalTab !== null}
+          initialTab={legalModalTab ?? 'privacy'}
+          lang={deskLang}
+          onClose={() => setLegalModalTab(null)}
         />
       </div>
     </div>

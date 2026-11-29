@@ -171,6 +171,7 @@
 }
 
 .byok-provider,
+.byok-data-stack,
 .byok-databento,
 .byok-field,
 .byok-field > label {
@@ -178,6 +179,10 @@
   gap: 8px;
   align-content: start;
   min-width: 0;
+}
+
+.byok-data-stack {
+  gap: 12px;
 }
 
 .byok-provider {

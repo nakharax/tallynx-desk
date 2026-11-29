@@ -23,6 +23,14 @@ const FORBIDDEN_CLAIMS = [
   { name: 'ไร้ความเสี่ยง', re: /ไร้ความเสี่ยง/i },
   { name: 'ไม่มีวันขาดทุน', re: /ไม่มีวันขาดทุน/i },
   { name: 'รวยแน่นอน', re: /รวยแน่นอน/i },
+  { name: 'prescriptive lot directive (ให้เปิดเพียง 0.01 Lot)', re: /ให้เปิดเพียง\s*0\.01\s*Lot/i },
+  { name: 'prescriptive lot label (Max Safe Lot)', re: /\bMax\s+Safe\s+Lot\b/i },
+];
+
+const UNOFFICIAL_TOS_PATTERNS = [
+  { name: 'unofficial Codex CLI spoofing (codex_cli_rs)', re: /codex_cli_rs/i },
+  { name: 'unofficial Codex OAuth client ID', re: /app_EMoamEEZ73f0CkXaXp7hrann/ },
+  { name: 'unofficial ChatGPT backend API', re: /chatgpt\.com\/backend-api/i },
 ];
 
 const LEGACY_BRAND_PATTERNS = [
@@ -124,7 +132,7 @@ function main() {
     const rel = path.relative(REPO_ROOT, file);
     const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
     lines.forEach((line, idx) => {
-      for (const rule of [...FORBIDDEN_CLAIMS, ...LEGACY_BRAND_PATTERNS]) {
+      for (const rule of [...FORBIDDEN_CLAIMS, ...UNOFFICIAL_TOS_PATTERNS, ...LEGACY_BRAND_PATTERNS]) {
         if (rule.re.test(line) && !isAllowlisted(rel, rule.name, line)) {
           violations.push(`${rel}:${idx + 1} [${rule.name}] -> ${line.trim()}`);
         }

@@ -17,21 +17,21 @@ const DATABENTO_BASE = 'https://hist.databento.com/v0/';
 const DATASET = 'GLBX.MDP3';
 
 const TIMEFRAME_CONFIG = {
-  '5m': { interval: '5m', range: '5d', ms: 5 * MINUTE, schema: 'ohlcv-1m', sourceMs: MINUTE, days: 5 },
-  '15m': { interval: '15m', range: '5d', ms: 15 * MINUTE, schema: 'ohlcv-1m', sourceMs: MINUTE, days: 7 },
-  '1h': { interval: '60m', range: '1mo', ms: HOUR, schema: 'ohlcv-1h', sourceMs: HOUR, days: 30 },
-  '4h': { interval: '60m', range: '3mo', ms: 4 * HOUR, schema: 'ohlcv-1h', sourceMs: HOUR, days: 90 },
-  '1d': { interval: '1d', range: '6mo', ms: DAY, schema: 'ohlcv-1d', sourceMs: DAY, days: 180 },
-} satisfies Record<ComexTimeframe, { interval: string; range: string; ms: number; schema: string; sourceMs: number; days: number }>;
+  '5m': { ms: 5 * MINUTE, schema: 'ohlcv-1m', sourceMs: MINUTE, days: 5 },
+  '15m': { ms: 15 * MINUTE, schema: 'ohlcv-1m', sourceMs: MINUTE, days: 7 },
+  '1h': { ms: HOUR, schema: 'ohlcv-1h', sourceMs: HOUR, days: 30 },
+  '4h': { ms: 4 * HOUR, schema: 'ohlcv-1h', sourceMs: HOUR, days: 90 },
+  '1d': { ms: DAY, schema: 'ohlcv-1d', sourceMs: DAY, days: 180 },
+} satisfies Record<ComexTimeframe, { ms: number; schema: string; sourceMs: number; days: number }>;
 
-const DATABENTO_NOTES: Record<DatabentoStatus, string | null> = {
-  public: null,
-  used: 'GC bars are from your Databento historical feed. The spot quote is fetched separately.',
-  'invalid-key': 'The Databento key format is invalid. Using public Yahoo Finance GC=F bars.',
-  'access-denied': 'Databento denied access to GC history. Using public Yahoo Finance GC=F bars.',
-  empty: 'Databento returned no usable GC bars. Using public Yahoo Finance GC=F bars.',
-  timeout: 'The Databento request timed out. Using public Yahoo Finance GC=F bars.',
-  unavailable: 'Databento is currently unavailable. Using public Yahoo Finance GC=F bars.',
+const DATABENTO_NOTES: Record<DatabentoStatus, string> = {
+  public: 'Strict Real-Tick Mode: Yahoo Finance GC=F fallback is disabled. Add your personal Databento API key (GLBX.MDP3) to load official COMEX gold futures bars.',
+  used: 'GC bars are loaded from your official Databento GLBX.MDP3 feed paired with Public Reference BBO (Swissquote) for XAU/USD.',
+  'invalid-key': 'The Databento key format is invalid. Provide a valid Databento API key to load official GLBX.MDP3 bars.',
+  'access-denied': 'Databento denied access to GLBX.MDP3 GC history. Verify your Databento key and CME Globex entitlement.',
+  empty: 'Databento returned no usable GC bars for the requested timeframe window.',
+  timeout: 'The Databento GLBX.MDP3 request timed out. Try refreshing shortly.',
+  unavailable: 'Databento GLBX.MDP3 is currently unavailable. Try refreshing shortly.',
 };
 
 /** Only public, credential-free inputs enter this cache. Keys are bounded by the supported timeframes. */
@@ -87,43 +87,6 @@ function aggregateBars(candles: readonly MarketCandle[], ms: number): MarketCand
     prior.volume = (prior.volume ?? 0) + (candle.volume ?? 0);
   }
   return [...buckets.values()];
-}
-
-function array(value: unknown): readonly unknown[] {
-  return Array.isArray(value) ? value : [];
-}
-
-async function loadYahooBars(symbol: 'GC=F' | 'XAUUSD=X', timeframe: ComexTimeframe): Promise<MarketCandle[] | null> {
-  try {
-    const { interval, range, ms } = TIMEFRAME_CONFIG[timeframe];
-    const url = new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`);
-    url.search = new URLSearchParams({ interval, range }).toString();
-    const response = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (TallyNXDesk/3.2)' },
-      signal: AbortSignal.timeout(symbol === 'GC=F' ? 7_000 : 4_000),
-    });
-    if (!response.ok) return null;
-    const payload = asRecord(await response.json());
-    const result = asRecord(array(asRecord(payload?.chart)?.result)[0]);
-    const quote = asRecord(array(asRecord(result?.indicators)?.quote)[0]);
-    const timestamps = array(result?.timestamp);
-    const open = array(quote?.open);
-    const high = array(quote?.high);
-    const low = array(quote?.low);
-    const close = array(quote?.close);
-    const volume = array(quote?.volume);
-    const candles: MarketCandle[] = [];
-    timestamps.forEach((timestamp, index) => {
-      if (!positiveNumber(timestamp)) return;
-      const candle = makeCandle(timestamp * 1000, open[index], high[index], low[index], close[index], volume[index]);
-      if (candle) candles.push(candle);
-    });
-    if (!candles.length) return null;
-    candles.sort((a, b) => a.ts - b.ts);
-    return timeframe === '4h' ? aggregateBars(candles, ms) : candles;
-  } catch {
-    return null;
-  }
 }
 
 type DatabentoResult =
@@ -196,8 +159,6 @@ async function loadDatabentoBars(key: string, timeframe: ComexTimeframe): Promis
 
 export function createComexBridgeRouter({ fetchLiveSpotQuote }: ComexBridgeDeps) {
   const router = Router();
-  const getPublicGc = createPublicCache((timeframe: ComexTimeframe) => loadYahooBars('GC=F', timeframe));
-  const getSpotHistory = createPublicCache((timeframe: ComexTimeframe) => loadYahooBars('XAUUSD=X', timeframe));
   const getSpotQuote = createPublicCache(async (symbol: 'XAUUSD') => {
     try {
       const quote = await fetchLiveSpotQuote(symbol);
@@ -209,58 +170,78 @@ export function createComexBridgeRouter({ fetchLiveSpotQuote }: ComexBridgeDeps)
 
   router.get('/bridge/comex-gold', async (req, res) => {
     const header = req.get(AI_HEADERS.databento);
-    // CDN and browser caches stay out of the response path, including keyed requests that fall back.
-    res.set('Cache-Control', header === undefined ? 'no-store' : 'private, no-store');
+    res.set('Cache-Control', 'private, no-store');
     const timeframe = COMEX_TIMEFRAMES.find(tf => tf === (req.query.timeframe ?? '15m'));
     if (!timeframe) {
-      res.status(400).json({ error: 'Unsupported COMEX bridge timeframe.' });
+      res.status(400).json({ ok: false, strictRealTick: true, error: 'Unsupported COMEX bridge timeframe.' });
       return;
     }
     const binsQuery = typeof req.query.bins === 'string' ? Number(req.query.bins) : NaN;
     const bins = Number.isFinite(binsQuery) ? Math.min(48, Math.max(10, Math.trunc(binsQuery))) : 24;
     const key = buildDatabentoRequestHeaders(header)[AI_HEADERS.databento];
+
+    if (!key) {
+      const databentoStatus: DatabentoStatus = header === undefined ? 'public' : 'invalid-key';
+      res.status(422).json({
+        ok: false,
+        strictRealTick: true,
+        databentoStatus,
+        databentoNote: DATABENTO_NOTES[databentoStatus],
+        error: DATABENTO_NOTES[databentoStatus],
+      });
+      return;
+    }
+
     try {
-      const futures = async () => {
-        const databento = key ? await loadDatabentoBars(key, timeframe) : null;
-        return {
-          status: databento?.status ?? (header === undefined ? 'public' : 'invalid-key'),
-          candles: databento?.candles ?? await getPublicGc(timeframe),
-        } as const;
-      };
-      const [spotPrice, spotHistory, { status, candles }] = await Promise.all([
+      const [spotPrice, databento] = await Promise.all([
         getSpotQuote('XAUUSD'),
-        getSpotHistory(timeframe),
-        futures(),
+        loadDatabentoBars(key, timeframe),
       ]);
-      const last = candles?.at(-1);
-      if (!candles || !last || spotPrice === null) {
-        res.status(502).json({ error: 'COMEX futures or the XAU/USD spot quote is unavailable.' });
+
+      if (databento.status !== 'used' || !databento.candles.length) {
+        const databentoStatus: DatabentoStatus = databento.status === 'used' ? 'empty' : databento.status;
+        res.status(422).json({
+          ok: false,
+          strictRealTick: true,
+          databentoStatus,
+          databentoNote: DATABENTO_NOTES[databentoStatus],
+          error: DATABENTO_NOTES[databentoStatus],
+        });
         return;
       }
 
-      const { ms } = TIMEFRAME_CONFIG[timeframe];
-      const historicalSpot = new Map(spotHistory?.map(bar => [bucketStart(bar.ts, ms), bar.close]));
-      const gcPrices: number[] = [];
-      const xauPrices: number[] = [];
-      const latestBucket = bucketStart(last.ts, ms);
-      for (const candle of candles) {
-        const bucket = bucketStart(candle.ts, ms);
-        if (bucket >= latestBucket) break;
-        const spotClose = historicalSpot.get(bucket);
-        if (spotClose === undefined) continue;
-        gcPrices.push(candle.close);
-        xauPrices.push(spotClose);
+      const last = databento.candles.at(-1);
+      if (!last || spotPrice === null) {
+        res.status(502).json({
+          ok: false,
+          strictRealTick: true,
+          databentoStatus: 'used',
+          databentoNote: 'Public Reference BBO (Swissquote) XAU/USD spot quote is temporarily unavailable.',
+          error: 'Public Reference BBO (Swissquote) XAU/USD spot quote is temporarily unavailable.',
+        });
+        return;
       }
-      gcPrices.push(last.close);
-      xauPrices.push(spotPrice);
-      const databentoUsed = status === 'used';
+
       res.json(buildComexBridgeSnapshot({
-        timeframe, bins, candles, gcPrices, xauPrices, fetchedAt: new Date().toISOString(),
-        databentoUsed, databentoStatus: status, databentoNote: DATABENTO_NOTES[status],
-        dataSource: databentoUsed ? 'Databento GLBX.MDP3 (BYOK) + Live XAU Spot' : 'Yahoo Finance GC=F + Live XAU Spot',
+        timeframe,
+        bins,
+        candles: databento.candles,
+        gcPrices: [last.close],
+        xauPrices: [spotPrice],
+        fetchedAt: new Date().toISOString(),
+        databentoUsed: true,
+        databentoStatus: 'used',
+        databentoNote: DATABENTO_NOTES.used,
+        dataSource: 'Databento GLBX.MDP3 (BYOK) + Public Reference BBO (Swissquote)',
       }));
     } catch {
-      res.status(502).json({ error: 'COMEX bridge data is currently unavailable.' });
+      res.status(422).json({
+        ok: false,
+        strictRealTick: true,
+        databentoStatus: 'unavailable',
+        databentoNote: DATABENTO_NOTES.unavailable,
+        error: DATABENTO_NOTES.unavailable,
+      });
     }
   });
 

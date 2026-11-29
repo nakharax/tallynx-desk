@@ -344,8 +344,8 @@ const LOCAL_COACH_PHRASES: ReadonlyArray<readonly [string, string]> = [
   [' / เป้า ', ' / target '],
   [' · วันเทรด ', ' · trading days '],
   ['ถึงเป้าหมายสะสมแล้ว! สามารถถอนกำไรบางส่วนหรือปรับเป้าสะสมใหม่และคงวินัย 12-Gate ต่อเนื่อง', 'The target is reached. You can review a partial profit withdrawal or set a new target and continue using the 12-Gate checklist.'],
-  ['ผ่านเป้าหมายกำไรแล้ว! หากวันเทรดยังไม่ครบ (', 'The profit target is reached. If the trading-day requirement is incomplete ('],
-  [' วัน) ให้เปิดเพียง 0.01 Lot วันละ 1 ไม้เพื่อรักษาหน้าตัก', ' days), the plan calls for a single 0.01-lot trade per day to limit exposure.'],
+  ['ยอดสะสมแตะระดับเป้าหมายเชิงคณิตศาสตร์แล้ว (', 'Cumulative balance reached the mathematical target ('],
+  [' วันตามเกณฑ์ขั้นต่ำของรอบ — โปรดตรวจสอบเงื่อนไขวันเทรดขั้นต่ำในกฎทางการของกองทุน)', ' remaining trading days under the minimum-day count — verify official firm rules)'],
   ['แผนเข้าออเดอร์ GHR v3.2', 'GHR v3.2 entry plan'],
   ['ขนาดสัญญา 3 ไม้ (1 Idea)', 'Three-leg position size (one idea)'],
   [' Lot × 3 ไม้', ' lots × 3 legs'],
@@ -750,7 +750,7 @@ export const TradingCoachChat: React.FC<TradingCoachChatProps> = ({
     ? textCredential.model ?? AI_MODEL_CATALOG[textCredential.provider][0] : undefined;
   const providerLabel = textCredential?.provider === 'google' ? 'Google Gemini'
     : textCredential?.provider === 'openrouter' ? 'OpenRouter'
-      : textCredential?.provider === 'codex_oauth' ? (byok.openAiKey ? 'OpenAI API' : 'Codex OAuth') : undefined;
+      : textCredential?.provider === 'codex_oauth' ? 'OpenAI API' : undefined;
   const activeAiStatus = getActiveDeskAiStatus(byok, currentUserUid, undefined, platformAccessAllowed);
   const aiStatusCopy = activeAiStatus.state === 'connected'
     ? t('Connected', 'เชื่อมต่อแล้ว')
@@ -763,7 +763,7 @@ export const TradingCoachChat: React.FC<TradingCoachChatProps> = ({
   const voiceCredential = selectDeskAiCredential(byok, 'voice');
   const voiceProvider = voiceCredential?.provider;
   const voiceKey = voiceCredential?.key;
-  const byokRequiredCopy = t('Connect a valid provider key in API Keys / Codex OAuth.', 'เชื่อมต่อคีย์ที่ใช้งานได้ในคีย์ API / Codex OAuth');
+  const byokRequiredCopy = t('Connect a valid provider key in API Keys (BYOK).', 'เชื่อมต่อคีย์ที่ใช้งานได้ในคีย์ API (BYOK)');
   const getActiveAiHeaders = useCallback(async (capability: 'text' | 'voice') => {
     const currentUser = auth.currentUser;
     if ((currentUser?.uid ?? null) !== currentUserUid) return null;
