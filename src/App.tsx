@@ -200,6 +200,9 @@ const TradingViewChartSection = React.lazy(() =>
 const AiRiskSupervisionCard = React.lazy(() =>
   import('./components/AiRiskSupervisionCard').then((m) => ({ default: m.AiRiskSupervisionCard }))
 );
+const QuantLabPanel = React.lazy(() =>
+  import('./components/QuantLabPanel').then((m) => ({ default: m.QuantLabPanel }))
+);
 const ComexBridgePanel = React.lazy(() =>
   import('./components/ComexBridgePanel').then((m) => ({ default: m.ComexBridgePanel }))
 );
@@ -267,7 +270,7 @@ function getDeskPillar(section: string): DeskPillar {
   if (section === 'sec-mall' || section === 'sec-marketplace') return 'mall';
   if (section === 'sec-accounts') return 'desk';
   if (section === 'calculator-root' || section === 'desk-cards-root' || section === 'tv-chart-root') return 'plan';
-  if (section === 'sec-quant-risk' || section === 'sec-comex-bridge') return 'quant';
+  if (section === 'sec-quant-risk' || section === 'sec-quant-lab' || section === 'sec-comex-bridge') return 'quant';
   if (section === 'sec-review-autopsy' || section === 'journal-root') return 'review';
   if (section === 'sec-proprules') return 'rules';
   return 'settings';
@@ -2925,6 +2928,8 @@ export default function App() {
       ? ui.pageTitles.twelveGate
       : activeNavSection === 'sec-quant-risk'
       ? ui.pageTitles.aiRisk
+      : activeNavSection === 'sec-quant-lab'
+      ? ui.pageTitles.quantLab
       : activeNavSection === 'sec-comex-bridge'
       ? ui.pageTitles.comexBridge
       : activeNavSection === 'sec-review-autopsy'
@@ -3788,6 +3793,7 @@ export default function App() {
     ],
     quant: [
       { id: 'sec-quant-risk', label: ui.nav.aiRisk },
+      { id: 'sec-quant-lab', label: ui.nav.quantLab },
       { id: 'sec-comex-bridge', label: ui.nav.comexBridge },
     ],
     review: [
@@ -4508,6 +4514,27 @@ export default function App() {
                   portfolio={state.privacyMasked ? undefined : riskSupervisionPortfolio}
                   accountScope={state.activePort}
                   platformAccessAllowed={platformAiAccessAllowed}
+                  onOpenQuantLab={() => handleSwitchPage('sec-quant-lab')}
+                />
+              </div>
+            )}
+            {activeNavSection === 'sec-quant-lab' && (
+              <div id="sec-quant-lab" className="quant-workspace">
+                <QuantLabPanel
+                  lang={deskLang}
+                  accountName={activePort?.name || state.activePort || 'Desk'}
+                  activePort={state.activePort}
+                  journal={state.journal}
+                  equityUsd={liveMonitorState.equity ?? telemetry.equity}
+                  dailyLossLimitUsd={
+                    liveMonitorState.provider === 'NONE'
+                      ? telemetry.dailyDrawdownLimitUsd
+                      : liveMonitorState.dailyLossLimitUsd
+                  }
+                  dailyLossUsedUsd={liveMonitorState.dailyLossUsedUsd ?? telemetry.dailyDrawdownUsedUsd}
+                  privacyMasked={state.privacyMasked}
+                  telegramConfig={deskAlerts.config}
+                  onOpenAlertsSettings={() => handleOpenSettings('alerts')}
                 />
               </div>
             )}

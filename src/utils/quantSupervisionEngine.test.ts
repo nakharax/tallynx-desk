@@ -207,3 +207,20 @@ test('schema and sanitizer enforce analytical wording and server-owned metadata'
   const repeated = Array<string>(3).fill(fallback.disciplineChecklist[0]);
   assert.equal(sanitizeAiRiskSupervisionReport({ ...modelBody, disciplineChecklist: repeated }, fallback, 'gemini-test'), null);
 });
+
+test('computeQuantSupervisionSnapshot computes institutional CVaR, Garman-Klass vol, Hurst exponent, and tail histogram', () => {
+  const prices = Array.from({ length: 80 }, (_, i) => 2000 + Math.sin(i / 4) * 18 + i * 0.6);
+  const series = candles(prices);
+  const snap = computeQuantSupervisionSnapshot('XAUUSD', '1h', series, { equityUsd: 100_000, dailyLossLimitUsd: 5_000, dailyLossUsedUsd: 500 });
+  const qm = snap.quantMetrics;
+  assert.ok(qm.cvar95Pct !== null && qm.cvar95Pct > 0);
+  assert.ok(qm.cvar99Pct !== null && qm.cvar99Pct >= qm.cvar95Pct);
+  assert.ok(qm.cvar99Usd !== null && qm.cvar99Usd > 0);
+  assert.ok(qm.garmanKlassVolAnnualPct !== null && qm.garmanKlassVolAnnualPct > 0);
+  assert.ok(qm.hurstExponent !== null && qm.hurstExponent >= 0.05 && qm.hurstExponent <= 0.95);
+  assert.notEqual(qm.hurstLabel, 'INSUFFICIENT_DATA');
+  assert.ok(qm.volPercentile !== null && qm.volPercentile >= 0 && qm.volPercentile <= 100);
+  assert.ok([0.5, 0.75, 1.0].includes(qm.atrRiskMultiplier));
+  assert.equal(qm.returnHistogram.length, 14);
+});
+

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { Activity, ShieldCheck } from 'lucide-react';
+import { Activity, FlaskConical, ShieldCheck } from 'lucide-react';
 import { auth } from '../services/firebase';
 import type { LiveChartTelemetry, MarketCandle } from '../types/ghr';
 import { deskText, type DeskLanguage } from '../utils/deskI18n';
@@ -28,6 +28,7 @@ interface AiRiskSupervisionCardProps {
   portfolio?: QuantPortfolioInput;
   accountScope: string;
   platformAccessAllowed?: boolean;
+  onOpenQuantLab?: () => void;
 }
 
 const OVERLAYS = [
@@ -383,6 +384,7 @@ export function AiRiskSupervisionCard({
   portfolio,
   accountScope,
   platformAccessAllowed = false,
+  onOpenQuantLab,
 }: AiRiskSupervisionCardProps) {
   const [uid, setUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
   useEffect(() => auth.onAuthStateChanged(user => setUid(user?.uid ?? null)), []);
@@ -401,16 +403,32 @@ export function AiRiskSupervisionCard({
   const price = (value: number | null) => value === null ? '—' : formatChartPrice(value, chartSymbol);
   const money = (value: number | null) => value === null ? '—' : new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD' }).format(value);
   const metric = (value: number | null, suffix = '') => value === null ? '—' : value.toLocaleString(lang, { maximumFractionDigits: 2 }) + suffix;
+  const qm = snapshot?.quantMetrics;
+  const hurstText = !qm || qm.hurstExponent === null
+    ? '—'
+    : `${qm.hurstExponent.toFixed(2)} · ${
+        qm.hurstLabel === 'TRENDING'
+          ? t('Persistent Trend', 'แนวโน้มต่อเนื่อง')
+          : qm.hurstLabel === 'MEAN_REVERTING'
+            ? t('Mean-Reverting', 'เด้งกลับค่าเฉลี่ย')
+            : t('Random Walk', 'สุ่มไร้ทิศทาง')
+      }`;
+  const maxHistCount = qm?.returnHistogram.reduce((m, b) => Math.max(m, b.count), 0) || 1;
   const metrics = snapshot ? [
     { label: 'VWAP', value: price(snapshot.vwap) },
     { label: 'RSI14', value: metric(snapshot.rsi14) },
     { label: t('MACD Histogram', 'ฮิสโตแกรม MACD'), value: price(snapshot.macd.histogram) },
-    { label: t('BB Width %', 'ความกว้าง BB %'), value: metric(snapshot.bollinger.bandwidthPct, '%') },
-    { label: 'ATR14', value: price(snapshot.atr14) },
+    { label: t('BB Width % / Z-Score', 'BB Width % / Z-Score'), value: `${metric(snapshot.bollinger.bandwidthPct, '%')} (${metric(snapshot.bollinger.zScore, 'σ')})` },
+    { label: 'ATR14', value: price(snapshot.atr14),
+      detail: qm?.volPercentile !== null && qm?.volPercentile !== undefined
+        ? t(`Vol rank P${qm.volPercentile} · Sizing ×${qm.atrRiskMultiplier.toFixed(2)}`, `อันดับผันผวน P${qm.volPercentile} · ตัวคูณลอต ×${qm.atrRiskMultiplier.toFixed(2)}`)
+        : undefined },
     { label: t('Volatility regime', 'ภาวะความผันผวน'), value: snapshot.candleCount >= 20 || snapshot.volatilityRegime === 'HIGH_VOLATILITY'
       ? riskSupervisionRegimeLabel(snapshot.volatilityRegime, lang) : t('Provisional', 'เบื้องต้น'), regime: true },
     { label: t('Portfolio VaR (95%)', 'VaR พอร์ต (95%)'), value: money(snapshot.portfolioRiskAudit.var95Usd),
-      detail: t('One-day, equity-scaled proxy', 'ค่าประมาณหนึ่งวันเทียบมูลค่าสุทธิ') },
+      detail: qm?.cvar99Pct !== null && qm?.cvar99Pct !== undefined
+        ? t(`99% CVaR ES: ${qm.cvar99Pct.toFixed(2)}%`, `หางอ้วน 99% CVaR: ${qm.cvar99Pct.toFixed(2)}%`)
+        : t('One-day, equity-scaled proxy', 'ค่าประมาณหนึ่งวันเทียบมูลค่าสุทธิ') },
     { label: t('Daily DD proximity', 'การใช้วงเงินขาดทุนรายวัน'), value: metric(snapshot.portfolioRiskAudit.dailyDdUsedPct, '%'),
       detail: snapshot.portfolioRiskAudit.dailyDdBufferUsd === null ? undefined
         : t(`${money(snapshot.portfolioRiskAudit.dailyDdBufferUsd)} remaining`, `เหลือ ${money(snapshot.portfolioRiskAudit.dailyDdBufferUsd)}`) },
@@ -423,6 +441,12 @@ export function AiRiskSupervisionCard({
           {t('AI Risk & Market Structure Supervision', 'การกำกับความเสี่ยงและโครงสร้างตลาดด้วย AI')}
         </h2>
         <div className="risk-sv-market">
+          {onOpenQuantLab && (
+            <button type="button" className="btn xs primary" onClick={onOpenQuantLab}>
+              <FlaskConical size={13} aria-hidden="true" />
+              {t('Open Quant Lab (Monte Carlo)', 'เปิด Quant Lab (Monte Carlo)')}
+            </button>
+          )}
           <label>
             {t('Market', 'สินทรัพย์')}
             <select value={chartSymbol} onChange={event => setChartSymbol(event.target.value)}>
@@ -461,6 +485,76 @@ export function AiRiskSupervisionCard({
               </div>
             ))}
           </dl>
+
+          {/* Institutional Quant Microstructure & Tail-Risk Strip */}
+          {qm && (
+            <section className="ql-micro-panel" aria-label={t('Institutional tail-risk & microstructure metrics', 'ตัวชี้วัดโครงสร้างตลาดและความเสี่ยงหางอ้วน')}>
+              <div className="ql-micro-grid">
+                <div>
+                  <span className="ql-micro-label">{t('Hurst Exponent (H)', 'ดัชนี Hurst (H)')}</span>
+                  <strong className="mono">{hurstText}</strong>
+                </div>
+                <div>
+                  <span className="ql-micro-label">{t('Garman-Klass Annual Vol', 'ความผันผวน Garman-Klass')}</span>
+                  <strong className="mono">
+                    {metric(qm.garmanKlassVolAnnualPct, '%')}
+                    {qm.closeVolAnnualPct !== null ? ` (${t('Close', 'ปิด')}: ${qm.closeVolAnnualPct.toFixed(1)}%)` : ''}
+                  </strong>
+                </div>
+                <div>
+                  <span className="ql-micro-label">{t('1D Tail CVaR (95% / 99%)', 'CVaR หางอ้วน 1 วัน (95% / 99%)')}</span>
+                  <strong className="mono">
+                    {metric(qm.cvar95Pct, '%')} / {metric(qm.cvar99Pct, '%')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="ql-micro-label">{t('Skewness / Excess Kurtosis', 'ความเบ้ / หางอ้วน Kurtosis')}</span>
+                  <strong className="mono" data-tone={qm.excessKurtosis !== null && qm.excessKurtosis >= 3 ? 'down' : undefined}>
+                    {metric(qm.skewness)} / {metric(qm.excessKurtosis)}
+                    {qm.excessKurtosis !== null && qm.excessKurtosis >= 3 ? ` · ${t('Fat Tails', 'หางอ้วนสูง')}` : ''}
+                  </strong>
+                </div>
+                <div>
+                  <span className="ql-micro-label">{t('ATR-Adaptive Sizing Multiplier', 'ตัวคูณปรับขนาดลอตตาม ATR')}</span>
+                  <strong className="mono" data-tone={qm.atrRiskMultiplier < 1 ? 'mid' : 'up'}>
+                    ×{qm.atrRiskMultiplier.toFixed(2)} {qm.atrRiskMultiplier < 1 ? t('(Throttle risk)', '(ลดขนาดเสี่ยง)') : t('(Nominal)', '(ปกติ)')}
+                  </strong>
+                </div>
+              </div>
+
+              {qm.returnHistogram.length > 0 && (
+                <div className="ql-hist-box">
+                  <div className="ql-hist-head">
+                    <span>{t('Bar Return Distribution & Left-Tail VaR / CVaR Zones', 'การกระจายผลตอบแทนรายแท่ง & โซนความเสี่ยงหางซ้าย VaR / CVaR')}</span>
+                    <span className="ql-hist-legend mono">
+                      <i data-tail="99" /> 99% CVaR · <i data-tail="95" /> 95% VaR · <i data-tail="0" /> {t('Core', 'ปกติ')}
+                    </span>
+                  </div>
+                  <svg className="ql-hist-svg" viewBox="0 0 280 54" preserveAspectRatio="none" aria-hidden="true">
+                    {qm.returnHistogram.map((bin, idx) => {
+                      const barH = Math.max(2, (bin.count / maxHistCount) * 46);
+                      const w = 280 / qm.returnHistogram.length - 2;
+                      const xPos = idx * (280 / qm.returnHistogram.length) + 1;
+                      const tail = bin.isTail99 ? '99' : bin.isTail95 ? '95' : '0';
+                      return (
+                        <rect
+                          key={idx}
+                          className="ql-hist-bar"
+                          data-tail={tail}
+                          x={xPos}
+                          y={52 - barH}
+                          width={w}
+                          height={barH}
+                          rx={1.5}
+                        />
+                      );
+                    })}
+                  </svg>
+                </div>
+              )}
+            </section>
+          )}
+
           <SupervisionAudit key={JSON.stringify([marketKey, lang, accountScope, Boolean(safePortfolio), uid])}
             feed={feed} candles={candles} snapshot={snapshot} portfolio={safePortfolio} lang={lang} uid={uid}
             platformAccessAllowed={platformAccessAllowed} />
