@@ -4,6 +4,7 @@ export const AI_HEADERS = {
   key: 'X-TallyNX-AI-Key',
   account: 'X-TallyNX-Codex-Account-Id',
   databento: 'X-TallyNX-Databento-Key',
+  twelveData: 'X-TallyNX-TwelveData-Key',
   oauthCode: 'X-TallyNX-Codex-Code',
   oauthVerifier: 'X-TallyNX-Codex-Verifier',
   oauthState: 'X-TallyNX-Codex-State',
@@ -122,6 +123,7 @@ export interface ProviderStatusInput {
   openAiKey?: string;
   codex?: CodexOauthCredential;
   databentoKey?: string;
+  twelveDataKey?: string;
 }
 
 export function getAiProviderConnectionState(
@@ -157,6 +159,10 @@ export function getAiProviderConnectionState(
 
 export function isDatabentoConnected(key: string | undefined): boolean {
   return Boolean(buildDatabentoRequestHeaders(key)[AI_HEADERS.databento]);
+}
+
+export function isTwelveDataConnected(key: string | undefined): boolean {
+  return Boolean(buildTwelveDataRequestHeaders(key)[AI_HEADERS.twelveData]);
 }
 
 export function getActiveDeskAiStatus(
@@ -283,6 +289,11 @@ export function buildDeskAiRequestHeaders(credential?: AiRequestCredential, fire
 export function buildDatabentoRequestHeaders(key: unknown): Record<string, string> {
   const clean = normalizeHeaderSecret(key, 256);
   return clean && /^[a-zA-Z0-9_-]+$/.test(clean) ? { [AI_HEADERS.databento]: clean } : {};
+}
+
+export function buildTwelveDataRequestHeaders(key: unknown): Record<string, string> {
+  const clean = normalizeHeaderSecret(key, 64);
+  return clean && /^[a-zA-Z0-9_-]{16,64}$/.test(clean) ? { [AI_HEADERS.twelveData]: clean } : {};
 }
 
 export function maskCredential(value: string | undefined): string {

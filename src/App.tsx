@@ -4501,6 +4501,8 @@ export default function App() {
               <TradingViewChartSection
                 deskTheme={deskTheme}
                 lang={deskLang}
+                uid={firebaseUid}
+                mt5ApiKey={activePort?.syncProvider === 'LIVE_BRIDGE' ? activePort.tredynApiKey?.trim() || undefined : undefined}
                 onOpenAiRisk={() => handleSwitchPage('sec-quant-risk')}
                 onOpenComex={() => handleSwitchPage('sec-comex-bridge')}
               />
@@ -4514,6 +4516,7 @@ export default function App() {
                   portfolio={state.privacyMasked ? undefined : riskSupervisionPortfolio}
                   accountScope={state.activePort}
                   platformAccessAllowed={platformAiAccessAllowed}
+                  mt5ApiKey={activePort?.syncProvider === 'LIVE_BRIDGE' ? activePort.tredynApiKey?.trim() || undefined : undefined}
                   onOpenQuantLab={() => handleSwitchPage('sec-quant-lab')}
                 />
               </div>

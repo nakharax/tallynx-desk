@@ -31,6 +31,7 @@ interface UseLiveChartFeedOptions {
   initialTimeframe?: string;
   pollIntervalMs?: number;
   fetchStructureTf?: boolean;
+  requestHeaders?: Record<string, string>;
 }
 
 export function useLiveChartFeed({
@@ -39,6 +40,7 @@ export function useLiveChartFeed({
   initialTimeframe = '15m',
   pollIntervalMs = 10000,
   fetchStructureTf = true,
+  requestHeaders,
 }: UseLiveChartFeedOptions = {}) {
   const [chartSymbol, setChartSymbol] = useState<string>(initialSymbol);
   const [chartTimeframe, setChartTimeframe] = useState<string>(initialTimeframe);
@@ -48,6 +50,15 @@ export function useLiveChartFeed({
   const [chartError, setChartError] = useState<string | null>(null);
   const [autoPoll, setAutoPoll] = useState<boolean>(true);
   const activeRequest = useRef<AbortController | null>(null);
+  const headersSignature = requestHeaders
+    ? Object.entries(requestHeaders)
+        .filter(([, value]) => Boolean(value))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}:${v}`)
+        .join('|')
+    : '';
+  const headersRef = useRef<Record<string, string> | undefined>(requestHeaders);
+  headersRef.current = requestHeaders;
 
   const refreshTelemetry = useCallback(
     async (
@@ -61,10 +72,11 @@ export function useLiveChartFeed({
       setChartLoading(true);
       try {
         const structureTf = resolveStructureTimeframe(tf);
+        const headers = headersRef.current;
         const [primaryResult, structureResult] = await Promise.all([
-          fetchLiveChartTelemetryApi(sym, tf, controller.signal),
+          fetchLiveChartTelemetryApi(sym, tf, controller.signal, headers),
           fetchStructureTf && structureTf !== tf
-            ? fetchLiveChartTelemetryApi(sym, structureTf, controller.signal).catch(() => null)
+            ? fetchLiveChartTelemetryApi(sym, structureTf, controller.signal, headers).catch(() => null)
             : Promise.resolve(null),
         ]);
         if (activeRequest.current !== controller) return null;
@@ -84,7 +96,7 @@ export function useLiveChartFeed({
         }
       }
     },
-    [chartSymbol, chartTimeframe, enabled, fetchStructureTf]
+    [chartSymbol, chartTimeframe, enabled, fetchStructureTf, headersSignature]
   );
 
   useEffect(() => {

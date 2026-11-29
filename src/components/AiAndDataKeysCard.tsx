@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Database, KeyRound, X } from 'lucide-react';
+import { Activity, Database, KeyRound, X } from 'lucide-react';
 import { auth } from '../services/firebase';
 import {
   AI_HEADERS, AI_MODEL_BADGES, AI_MODEL_CATALOG, asRecord, buildDatabentoRequestHeaders, buildDeskAiRequestHeaders,
-  getActiveDeskAiStatus, getAiProviderConnectionState, isDatabentoConnected, maskCredential, normalizeAiModel,
-  normalizeAiProvider, parseCodexCallbackInput, readCodexOauthCredential,
-  type AiProvider, type PlatformAiRole, type ProviderConnectionState,
+  buildTwelveDataRequestHeaders, getActiveDeskAiStatus, getAiProviderConnectionState, isDatabentoConnected,
+  isTwelveDataConnected, maskCredential, normalizeAiModel, normalizeAiProvider, parseCodexCallbackInput,
+  readCodexOauthCredential, type AiProvider, type PlatformAiRole, type ProviderConnectionState,
 } from '../utils/aiProviderConfig';
 import {
   loadByokCredentials, refreshCodexOauthIfNeeded, saveByokCredentials, useByokCredentials, type ByokCredentials,
@@ -45,7 +45,7 @@ type PlatformStatus = { platformEligible: boolean; platformConfigured: boolean; 
 type OAuthAttempt = { verifier: string; state: string; redirectUri: string; expiresAt: number };
 
 async function verifyKey(headers: Record<string, string>): Promise<boolean> {
-  if (!headers[AI_HEADERS.key] && !headers[AI_HEADERS.databento]) return false;
+  if (!headers[AI_HEADERS.key] && !headers[AI_HEADERS.databento] && !headers[AI_HEADERS.twelveData]) return false;
   const response = await fetch('/api/ai/byok/verify', {
     method: 'POST', headers, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12_000),
   });
@@ -506,6 +506,7 @@ function ScopedAiAndDataKeysCard({ uid, lang }: CardProps) {
     codex_oauth: getAiProviderConnectionState('codex_oauth', credentials, platformInfo),
   };
   const databentoState: ProviderConnectionState = isDatabentoConnected(credentials.databentoKey) ? 'connected' : 'disconnected';
+  const twelveDataState: ProviderConnectionState = isTwelveDataConnected(credentials.twelveDataKey) ? 'connected' : 'disconnected';
   return (
     <section className="card byok-card">
       <header className="byok-heading">
@@ -574,19 +575,40 @@ function ScopedAiAndDataKeysCard({ uid, lang }: CardProps) {
           {(provider === 'openrouter' || provider === 'codex_oauth') &&
             <p className="byok-feedback">{t('This provider handles text. Cloud voice and Live use a Google Gemini key.', 'ผู้ให้บริการนี้ใช้กับข้อความ ส่วนเสียงบนคลาวด์และ Live ใช้คีย์ Google Gemini')}</p>}
         </div>
-        <div className="byok-databento">
-          <div className="byok-databento-head">
-            <h3><Database size={15} aria-hidden="true" /> Databento</h3>
-            <span className="byok-status-pill" data-state={databentoState}>
-              <span className="byok-status-dot" data-state={databentoState} aria-hidden="true" />
-              {connectionStateLabel(databentoState, t)}
-            </span>
+        <div className="byok-data-stack">
+          <div className="byok-databento">
+            <div className="byok-databento-head">
+              <h3><Database size={15} aria-hidden="true" /> Databento</h3>
+              <span className="byok-status-pill" data-state={databentoState}>
+                <span className="byok-status-dot" data-state={databentoState} aria-hidden="true" />
+                {connectionStateLabel(databentoState, t)}
+              </span>
+            </div>
+            <p>{t('Your personal key for the official COMEX GLBX.MDP3 data bridge.', 'คีย์ส่วนตัวสำหรับเชื่อมต่อข้อมูล COMEX GLBX.MDP3 อย่างเป็นทางการ')}</p>
+            <KeyField t={t} label={t('Databento API key', 'คีย์ Databento API')} hint="db-…" saved={credentials.databentoKey}
+              onClear={() => update({ databentoKey: undefined })}
+              onSave={key => Boolean(buildDatabentoRequestHeaders(key)[AI_HEADERS.databento]) && update({ databentoKey: key })}
+              onVerify={key => verifyKey(buildDatabentoRequestHeaders(key))} />
           </div>
-          <p>{t('Your personal key for the COMEX data bridge.', 'คีย์ส่วนตัวสำหรับการเชื่อมต่อข้อมูล COMEX')}</p>
-          <KeyField t={t} label={t('Databento API key', 'คีย์ Databento API')} hint="db-…" saved={credentials.databentoKey}
-            onClear={() => update({ databentoKey: undefined })}
-            onSave={key => Boolean(buildDatabentoRequestHeaders(key)[AI_HEADERS.databento]) && update({ databentoKey: key })}
-            onVerify={key => verifyKey(buildDatabentoRequestHeaders(key))} />
+          <div className="byok-databento">
+            <div className="byok-databento-head">
+              <h3><Activity size={15} aria-hidden="true" /> Twelve Data</h3>
+              <span className="byok-status-pill" data-state={twelveDataState}>
+                <span className="byok-status-dot" data-state={twelveDataState} aria-hidden="true" />
+                {connectionStateLabel(twelveDataState, t)}
+              </span>
+            </div>
+            <p>{t('BYOK · Real-Tick WebSocket & official OHLCV for XAUUSD, FX & Indices.', 'BYOK · WebSocket ทิกจริงและแท่งเทียนทางการสำหรับ XAUUSD, FX และดัชนี')}</p>
+            <KeyField
+              t={t}
+              label={t('Twelve Data API Key (BYOK · Real-Tick WebSocket for XAUUSD, FX & Indices)', 'คีย์ Twelve Data API (BYOK · Real-Tick WebSocket สำหรับ XAUUSD, FX และดัชนี)')}
+              hint="16–64 chars…"
+              saved={credentials.twelveDataKey}
+              onClear={() => update({ twelveDataKey: undefined })}
+              onSave={key => Boolean(buildTwelveDataRequestHeaders(key)[AI_HEADERS.twelveData]) && update({ twelveDataKey: key })}
+              onVerify={key => verifyKey(buildTwelveDataRequestHeaders(key))}
+            />
+          </div>
         </div>
       </div>
       {storageError && <p className="byok-feedback" role="alert">{t('Could not save these settings in the browser.', 'บันทึกการตั้งค่าในเบราว์เซอร์ไม่สำเร็จ')}</p>}
@@ -603,7 +625,7 @@ export function AiAndDataKeysDialogButton({
   statusOverride,
 }: CardProps & {
   buttonLabel?: string;
-  statusScope?: 'ai' | 'databento';
+  statusScope?: 'ai' | 'databento' | 'twelvedata';
   platformAccessAllowed?: boolean;
   statusOverride?: ProviderConnectionState;
 }) {
@@ -613,7 +635,9 @@ export function AiAndDataKeysDialogButton({
   const label = t('API Keys / Codex OAuth', 'คีย์ API / Codex OAuth');
   const statusState: ProviderConnectionState = statusOverride ?? (statusScope === 'databento'
     ? (isDatabentoConnected(credentials.databentoKey) ? 'connected' : 'disconnected')
-    : getActiveDeskAiStatus(credentials, uid, undefined, platformAccessAllowed).state);
+    : statusScope === 'twelvedata'
+      ? (isTwelveDataConnected(credentials.twelveDataKey) ? 'connected' : 'disconnected')
+      : getActiveDeskAiStatus(credentials, uid, undefined, platformAccessAllowed).state);
   const statusCopy = statusScope === 'ai' && statusState === 'disconnected' && uid && !platformAccessAllowed
     ? t('BYOK required', 'ต้องใช้คีย์ของคุณ')
     : connectionStateLabel(statusState, t);

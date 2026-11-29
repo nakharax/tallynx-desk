@@ -19,11 +19,18 @@ const numericFields = [
 ] as const;
 
 export async function fetchLiveChartTelemetryApi(
-  symbol: string, timeframe: string, signal?: AbortSignal,
+  symbol: string,
+  timeframe: string,
+  signal?: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<LiveChartTelemetry> {
+  const timeoutSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000);
+  const init: RequestInit = headers && Object.keys(headers).length > 0
+    ? { signal: timeoutSignal, headers }
+    : { signal: timeoutSignal };
   const response = await fetch(
     `/api/market/live-chart?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}`,
-    { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000) },
+    init,
   );
   const data = asRecord(await response.json().catch(() => null));
   const telemetry = asRecord(data?.telemetry);

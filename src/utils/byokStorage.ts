@@ -1,8 +1,8 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import {
-  AI_HEADERS, asRecord, buildDatabentoRequestHeaders, buildDeskAiRequestHeaders, isByokKeyFormat, isOpenAiApiKey,
-  normalizeAiModel, normalizeAiProvider, normalizeHeaderSecret, readCodexOauthCredential,
-  type AiProvider, type AiRequestCredential, type CodexOauthCredential,
+  AI_HEADERS, asRecord, buildDatabentoRequestHeaders, buildDeskAiRequestHeaders, buildTwelveDataRequestHeaders,
+  isByokKeyFormat, isOpenAiApiKey, normalizeAiModel, normalizeAiProvider, normalizeHeaderSecret,
+  readCodexOauthCredential, type AiProvider, type AiRequestCredential, type CodexOauthCredential,
 } from './aiProviderConfig.js';
 
 export interface ByokCredentials {
@@ -13,6 +13,7 @@ export interface ByokCredentials {
   openAiKey?: string;
   codex?: CodexOauthCredential;
   databentoKey?: string;
+  twelveDataKey?: string;
 }
 
 type Scope = string | null | undefined;
@@ -57,6 +58,7 @@ function parseStoredValue(raw: string | null): ByokCredentials {
       openAiKey,
       codex: openAiKey ? undefined : readCodexOauthCredential(value.codex),
       databentoKey: buildDatabentoRequestHeaders(value.databentoKey)[AI_HEADERS.databento],
+      twelveDataKey: buildTwelveDataRequestHeaders(value.twelveDataKey)[AI_HEADERS.twelveData],
     };
   } catch {
     return { models: {} };
@@ -69,6 +71,10 @@ export function loadByokCredentials(uid: Scope, storage?: LocalStore): ByokCrede
 
 export function getDatabentoRequestHeaders(uid: Scope): Record<string, string> {
   return buildDatabentoRequestHeaders(loadByokCredentials(uid).databentoKey);
+}
+
+export function getTwelveDataRequestHeaders(uid: Scope): Record<string, string> {
+  return buildTwelveDataRequestHeaders(loadByokCredentials(uid).twelveDataKey);
 }
 
 export function saveByokCredentials(uid: Scope, credentials: ByokCredentials, storage?: LocalStore): boolean {

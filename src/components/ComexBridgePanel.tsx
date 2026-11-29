@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
-import { ArrowRightLeft, Copy, RefreshCw } from 'lucide-react';
-import { buildDatabentoRequestHeaders, isDatabentoConnected, type ProviderConnectionState } from '../utils/aiProviderConfig';
+import { ArrowRightLeft, Copy, RefreshCw, ShieldAlert } from 'lucide-react';
+import { asRecord, buildDatabentoRequestHeaders, isDatabentoConnected, type ProviderConnectionState } from '../utils/aiProviderConfig';
 import { useByokCredentials } from '../utils/byokStorage';
 import {
   COMEX_TIMEFRAMES,
@@ -23,16 +23,33 @@ const EXPORT_TABS: { key: keyof ComexBridgeExports; en: string; th: string }[] =
 ];
 
 const DATABENTO_TH: Record<DatabentoStatus, string> = {
-  public: '',
-  used: 'แท่ง GC มาจากข้อมูลย้อนหลังของ Databento ด้วยคีย์ของคุณ ส่วนราคาสปอตมาจากอีกแหล่งข้อมูล',
-  'invalid-key': 'รูปแบบคีย์ Databento ไม่ถูกต้อง จึงใช้แท่ง GC=F จาก Yahoo Finance',
-  'access-denied': 'Databento ปฏิเสธการเข้าถึงข้อมูลย้อนหลังของ GC จึงใช้แท่ง GC=F จาก Yahoo Finance',
-  empty: 'Databento ไม่มีแท่ง GC ที่ใช้ได้ จึงใช้แท่ง GC=F จาก Yahoo Finance',
-  timeout: 'Databento ตอบกลับไม่ทันเวลา จึงใช้แท่ง GC=F จาก Yahoo Finance',
-  unavailable: 'Databento ไม่พร้อมใช้งาน จึงใช้แท่ง GC=F จาก Yahoo Finance',
+  public: 'โหมด Strict Real-Tick: ปิดการใช้งาน Yahoo Finance GC=F แล้ว กรุณาใส่คีย์ Databento BYOK (GLBX.MDP3) เพื่อโหลดแท่งฟิวเจอร์สทองคำ COMEX อย่างเป็นทางการ',
+  used: 'แท่ง GC มาจากข้อมูล Databento GLBX.MDP3 อย่างเป็นทางการด้วยคีย์ของคุณ คู่กับราคาสปอต Swissquote XAU/USD BBO',
+  'invalid-key': 'รูปแบบคีย์ Databento ไม่ถูกต้อง กรุณาตรวจสอบและบันทึกคีย์ Databento ที่ถูกต้อง',
+  'access-denied': 'Databento ปฏิเสธการเข้าถึงข้อมูล GLBX.MDP3 กรุณาตรวจสอบสิทธิ์ CME Globex ของคีย์คุณ',
+  empty: 'Databento ไม่มีแท่ง GC ที่ใช้ได้ในช่วงกรอบเวลานี้',
+  timeout: 'คำขอไปยัง Databento GLBX.MDP3 หมดเวลา ลองกดรีเฟรชอีกครั้ง',
+  unavailable: 'Databento GLBX.MDP3 ไม่พร้อมใช้งานชั่วคราว ลองกดรีเฟรชอีกครั้ง',
 };
 
 type BridgeRequest = { timeframe: ComexTimeframe; headers: Record<string, string> };
+
+interface BridgeErrorState {
+  strictRealTick: boolean;
+  databentoStatus?: DatabentoStatus;
+  databentoNote?: string;
+  error?: string;
+}
+
+function parseDatabentoStatus(value: unknown): DatabentoStatus | undefined {
+  if (
+    value === 'public' || value === 'used' || value === 'invalid-key' ||
+    value === 'access-denied' || value === 'empty' || value === 'timeout' || value === 'unavailable'
+  ) {
+    return value;
+  }
+  return undefined;
+}
 
 export function ComexBridgePanel(props: ComexBridgePanelProps) {
   return <ScopedComexBridgePanel key={props.uid === null ? 'guest' : `user:${props.uid}`} {...props} />;
@@ -48,7 +65,10 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
     timeframe, headers: buildDatabentoRequestHeaders(byokCredentials.databentoKey),
   }), [timeframe, byokCredentials.databentoKey]);
   const [result, setResult] = useState<{
-    request: BridgeRequest; refresh: number; snapshot: ComexBridgeSnapshot | null;
+    request: BridgeRequest;
+    refresh: number;
+    snapshot: ComexBridgeSnapshot | null;
+    errorState: BridgeErrorState | null;
   } | null>(null);
 
   useEffect(() => {
@@ -58,11 +78,34 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
         const response = await fetch(`/api/bridge/comex-gold?timeframe=${request.timeframe}&bins=24`, {
           headers: request.headers, cache: 'no-store', redirect: 'error', signal: controller.signal,
         });
-        if (!response.ok) throw new Error('COMEX bridge unavailable');
-        const snapshot = await response.json() as ComexBridgeSnapshot;
-        if (!controller.signal.aborted) setResult({ request, refresh, snapshot });
+        const payload = asRecord(await response.json().catch(() => null));
+        if (!response.ok) {
+          if (!controller.signal.aborted) {
+            setResult({
+              request,
+              refresh,
+              snapshot: null,
+              errorState: {
+                strictRealTick: response.status === 422 || payload?.strictRealTick === true,
+                databentoStatus: parseDatabentoStatus(payload?.databentoStatus),
+                databentoNote: typeof payload?.databentoNote === 'string' ? payload.databentoNote : undefined,
+                error: typeof payload?.error === 'string' ? payload.error : undefined,
+              },
+            });
+          }
+          return;
+        }
+        const snapshot = payload as unknown as ComexBridgeSnapshot;
+        if (!controller.signal.aborted) setResult({ request, refresh, snapshot, errorState: null });
       } catch {
-        if (!controller.signal.aborted) setResult({ request, refresh, snapshot: null });
+        if (!controller.signal.aborted) {
+          setResult({
+            request,
+            refresh,
+            snapshot: null,
+            errorState: { strictRealTick: false },
+          });
+        }
       }
     }
     void loadBridge();
@@ -80,6 +123,7 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
   const current = result?.request === request ? result : null;
   const loading = current?.refresh !== refresh;
   const snapshot = current?.snapshot ?? null;
+  const errorState = current?.errorState ?? null;
   const tab = EXPORT_TABS[selectedTab];
   const tabLabel = (item: typeof tab) => t(item.en, item.th);
 
@@ -98,8 +142,11 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
   }
 
   const profile = snapshot?.profile;
-  const maxVolume = profile?.bins.reduce((max, bin) => Math.max(max, bin.volume), 0) || 1;
   const databentoNote = snapshot && (lang === 'th' ? DATABENTO_TH[snapshot.databentoStatus] : snapshot.databentoNote);
+  const errorNote = errorState?.databentoStatus
+    ? (lang === 'th' ? DATABENTO_TH[errorState.databentoStatus] : (errorState.databentoNote ?? errorState.error))
+    : errorState?.error;
+  const maxVolume = profile?.bins.reduce((max, bin) => Math.max(max, bin.volume), 0) || 1;
   const hasDatabentoKey = isDatabentoConnected(byokCredentials.databentoKey);
   const databentoPillState: ProviderConnectionState = snapshot?.databentoUsed
     ? 'connected'
@@ -107,14 +154,12 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
       ? 'unavailable'
       : 'disconnected';
   const databentoPillLabel = snapshot?.databentoUsed
-    ? t('Databento connected', 'Databento เชื่อมต่อแล้ว')
-    : hasDatabentoKey
-      ? loading
+    ? t('Databento GLBX.MDP3 connected', 'เชื่อมต่อ Databento GLBX.MDP3 แล้ว')
+    : !hasDatabentoKey
+      ? t('Databento BYOK required', 'ต้องใช้คีย์ Databento BYOK')
+      : loading
         ? t('Databento checking…', 'กำลังตรวจสอบ Databento…')
-        : !snapshot
-          ? t('Databento unavailable', 'Databento ไม่พร้อมใช้งาน')
-          : t('Databento fallback (public)', 'คีย์ Databento มีปัญหา · ใช้ข้อมูลสาธารณะ')
-      : t('Databento not connected · Public feed', 'ยังไม่เชื่อม Databento · ใช้ข้อมูลสาธารณะ');
+        : t('Databento unavailable', 'Databento ไม่พร้อมใช้งาน');
 
   return (
     <section className="card comex-bridge" aria-labelledby={`${id}-heading`}>
@@ -131,9 +176,7 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
             </span>
           </div>
           {snapshot && <p className="comex-bridge-source">
-            {snapshot.databentoUsed
-              ? t(snapshot.dataSource, 'Databento GLBX.MDP3 (BYOK) + ราคาสปอต XAU')
-              : t(snapshot.dataSource, 'Yahoo Finance GC=F + ราคาสปอต XAU')}
+            {t(snapshot.dataSource, 'Databento GLBX.MDP3 (BYOK) + สปอต Swissquote XAU/USD BBO')}
             {' · '}{t('Checked', 'ตรวจสอบเมื่อ')} <time dateTime={snapshot.fetchedAt}>{dateFormat.format(new Date(snapshot.fetchedAt))}</time>
           </p>}
         </div>
@@ -160,10 +203,39 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
         </div>
       </header>
 
-      {loading && <p className="comex-bridge-status" role="status">{t('Loading market data…', 'กำลังโหลดข้อมูลตลาด…')}</p>}
-      {!loading && !snapshot && <p className="comex-bridge-status" role="alert">
-        {t('Market data is currently unavailable. Try refreshing.', 'ข้อมูลตลาดยังไม่พร้อมใช้งาน ลองรีเฟรชอีกครั้ง')}
-      </p>}
+      {loading && <p className="comex-bridge-status" role="status">{t('Loading official Databento GLBX.MDP3 data…', 'กำลังโหลดข้อมูลทางการ Databento GLBX.MDP3…')}</p>}
+      {!loading && !snapshot && (
+        errorState?.strictRealTick ? (
+          <div className="rt-tape-callout" role="status">
+            <div className="rt-tape-callout-copy">
+              <strong>
+                <ShieldAlert size={15} aria-hidden="true" />
+                {t(
+                  'Strict Real-Tick Mode — Databento BYOK Key Required (Yahoo Finance Disabled)',
+                  'โหมด Strict Real-Tick — ต้องใช้คีย์ Databento BYOK (ปิดการใช้งาน Yahoo Finance แล้ว)'
+                )}
+              </strong>
+              <p>
+                {errorNote ?? t(
+                  'Yahoo Finance GC=F scraping is permanently disabled. Connect your personal Databento API key (GLBX.MDP3) to compute institutional COMEX Volume Profile & Basis against official Swissquote XAU/USD BBO.',
+                  'ปิดการดึงข้อมูล Yahoo Finance GC=F ถาวรแล้ว กรุณาเชื่อมต่อคีย์ Databento API ส่วนตัว (GLBX.MDP3) เพื่อคำนวณ COMEX Volume Profile และ Basis เทียบกับราคาสปอต Swissquote XAU/USD BBO อย่างเป็นทางการ'
+                )}
+              </p>
+            </div>
+            <AiAndDataKeysDialogButton
+              uid={uid}
+              lang={lang}
+              statusScope="databento"
+              statusOverride={databentoPillState}
+              buttonLabel={t('Connect Databento BYOK', 'เชื่อมต่อคีย์ Databento BYOK')}
+            />
+          </div>
+        ) : (
+          <p className="comex-bridge-status" role="alert">
+            {errorNote ?? t('Official market data is currently unavailable. Try refreshing.', 'ข้อมูลตลาดทางการยังไม่พร้อมใช้งาน ลองรีเฟรชอีกครั้ง')}
+          </p>
+        )
+      )}
       {snapshot && profile && <>
         {databentoNote && <p className="comex-bridge-status" role="status">{databentoNote}</p>}
         <dl className="comex-bridge-kpis">
