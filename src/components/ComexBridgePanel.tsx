@@ -228,6 +228,7 @@ function ScopedComexBridgePanel({ lang, uid, onCopyText }: ComexBridgePanelProps
               statusScope="databento"
               statusOverride={databentoPillState}
               buttonLabel={t('Connect Databento BYOK', 'เชื่อมต่อคีย์ Databento BYOK')}
+              isPrimaryTrigger={false}
             />
           </div>
         ) : (

@@ -373,11 +373,13 @@ export function AiAndDataKeysDialogButton({
   statusScope = 'ai',
   platformAccessAllowed = false,
   statusOverride,
+  isPrimaryTrigger = true,
 }: CardProps & {
   buttonLabel?: string;
   statusScope?: 'ai' | 'databento' | 'twelvedata';
   platformAccessAllowed?: boolean;
   statusOverride?: ProviderConnectionState;
+  isPrimaryTrigger?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const credentials = useByokCredentials(uid);
@@ -395,7 +397,7 @@ export function AiAndDataKeysDialogButton({
     <button
       type="button"
       className="btn xs byok-trigger-btn"
-      data-byok-trigger="true"
+      data-byok-trigger={isPrimaryTrigger ? 'true' : undefined}
       data-state={statusState}
       title={`${buttonLabel ?? label} · ${statusCopy}`}
       onClick={() => setOpen(true)}
